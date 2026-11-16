@@ -14,6 +14,7 @@ import kotlin.math.abs
 
 data class CallLogResolution(
     val phoneNumber: String?,
+    val contactName: String?,
     val direction: CallDirection?,
     val callDurationSec: Long,
 )
@@ -81,6 +82,7 @@ object CallNumberResolver {
 
         val projection = arrayOf(
             CallLog.Calls.NUMBER,
+            CallLog.Calls.CACHED_NAME,
             CallLog.Calls.TYPE,
             CallLog.Calls.DATE,
             CallLog.Calls.DURATION,
@@ -97,6 +99,7 @@ object CallNumberResolver {
                 "${CallLog.Calls.DATE} DESC",
             )?.use { cursor ->
                 val numberIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+                val nameIdx = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
                 val typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE)
                 val dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE)
                 val durationIdx = cursor.getColumnIndex(CallLog.Calls.DURATION)
@@ -108,6 +111,7 @@ object CallNumberResolver {
                 while (cursor.moveToNext() && checked < 10) {
                     checked++
                     val rawNumber = if (numberIdx >= 0) cursor.getString(numberIdx) else null
+                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim()?.takeIf { it.isNotEmpty() } else null
                     val dateMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
                     if (dateMs > maxWindowMs) continue
 
@@ -127,12 +131,14 @@ object CallNumberResolver {
                         bestDeltaMs = delta
                         bestMatch = CallLogResolution(
                             phoneNumber = cleaned,
+                            contactName = rawName,
                             direction = dir,
                             callDurationSec = durationSec,
                         )
                     } else if (bestMatch == null) {
                         bestMatch = CallLogResolution(
                             phoneNumber = cleaned,
+                            contactName = rawName,
                             direction = dir,
                             callDurationSec = durationSec,
                         )

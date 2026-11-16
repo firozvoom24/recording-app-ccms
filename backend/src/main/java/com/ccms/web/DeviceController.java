@@ -85,4 +85,27 @@ public class DeviceController {
     ) {
         return deviceService.updateDeviceStatus(deviceUuid, req.deviceStatus(), principal.id());
     }
+
+    @PatchMapping("/{id}/assign")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public DeviceEntity reassignDevice(
+        @PathVariable("id") String deviceUuid,
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @RequestBody ApiDtos.ReassignDeviceRequest req
+    ) {
+        return deviceService.reassignDevice(deviceUuid, req.assignedEmployeeId(), principal.id());
+    }
+
+    @PostMapping("/{id}/reissue-token")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public ApiDtos.CreateEnrollmentTokenResponse reissueToken(
+        @PathVariable("id") String deviceUuid,
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @RequestBody(required = false) ApiDtos.ReissueDeviceTokenRequest req
+    ) {
+        String empId = req != null ? req.assignedEmployeeId() : null;
+        Integer ttl = req != null ? req.expiresInMinutes() : null;
+        return deviceService.reissueTokenForDevice(deviceUuid, empId, ttl, principal.id());
+    }
 }

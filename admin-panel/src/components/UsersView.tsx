@@ -1,11 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Edit3, Plus, RefreshCw, Search, Shield, UserCheck, UserX } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Edit3,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  Trash2,
+  UserCheck,
+  UserX,
+} from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
-import type { RoleName, UserSummary } from '../types';
+import type { EnrollmentTokenResponse, RoleName, UserSummary } from '../types';
 
 interface Props {
   isSuperAdmin: boolean;
   isAdmin: boolean;
+  currentUserId: string;
 }
 
 const ASSIGNABLE_ROLES: RoleName[] = ['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'EMPLOYEE'];
@@ -23,7 +36,7 @@ function roleBadgeClass(role: RoleName): string {
   }
 }
 
-export const UsersView: React.FC<Props> = ({ isSuperAdmin, isAdmin }) => {
+export const UsersView: React.FC<Props> = ({ isSuperAdmin, isAdmin, currentUserId }) => {
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +57,15 @@ export const UsersView: React.FC<Props> = ({ isSuperAdmin, isAdmin }) => {
   const [active, setActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Per-user device token modal state
+  const [tokenUser, setTokenUser] = useState<UserSummary | null>(null);
+  const [tokenDeviceCode, setTokenDeviceCode] = useState('');
+  const [tokenTtl, setTokenTtl] = useState(60);
+  const [issuingToken, setIssuingToken] = useState(false);
+  const [issuedToken, setIssuedToken] = useState<EnrollmentTokenResponse | null>(null);
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -157,6 +179,85 @@ export const UsersView: React.FC<Props> = ({ isSuperAdmin, isAdmin }) => {
       setFormError(err instanceof ApiError ? err.message : 'Failed to save user');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeleteUser = async (u: UserSummary) => {
+    if (
+      !window.confirm(
+        `Delete user ${u.full_name} (${u.email})? They will no longer be able to log in, and their devices will be unassigned.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      await apiClient.deleteUser(u.id);
+      await loadUsers();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete user');
+    }
+  };
+
+  const openTokenModal = (u: UserSummary) => {
+    const baseCode = (u.employee_code || u.id.slice(0, 6)).replace(/[^A-Za-z0-9-_]/g, '').toUpperCase();
+    setTokenUser(u);
+    setTokenDeviceCode(`DEV-${baseCode}`);
+    setTokenTtl(60);
+    setIssuedToken(null);
+    setTokenError(null);
+    setCopiedToken(false);
+  };
+
+  const handleIssueUserToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tokenUser) return;
+    setTokenError(null);
+    setIssuingToken(true);
+    setCopiedToken(false);
+    try {
+      const res = await apiClient.createEnrollmentToken({
+        device_code: tokenDeviceCode.trim(),
+        assigned_employee_id: tokenUser.employee_id || undefined,
+        expires_in_minutes: tokenTtl,
+      });
+      setIssuedToken(res);
+    } catch (err) {
+      setTokenError(err instanceof ApiError ? err.message : 'Failed to generate device token');
+    } finally {
+      setIssuingToken(false);
+    }
+  };
+
+  const copyUserToken = async () => {
+    if (!issuedToken) return;
+    const text = issuedToken.enrollment_token;
+    let success = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        success = true;
+      } catch {
+        success = false;
+      }
+    }
+    if (!success) {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      try {
+        success = document.execCommand('copy');
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+    if (success) {
+      setCopiedToken(true);
+      setTimeout(() => setCopiedToken(false), 2000);
     }
   };
 
@@ -287,19 +388,49 @@ export const UsersView: React.FC<Props> = ({ isSuperAdmin, isAdmin }) => {
                       </td>
                       {isAdmin && (
                         <td>
-                          <button
-                            className="btn btn-sm"
-                            disabled={!canEdit}
-                            title={
-                              canEdit
-                                ? 'Edit user details and permissions'
-                                : 'Only SUPER_ADMIN can edit a SUPER_ADMIN account'
-                            }
-                            onClick={() => openEditModal(u)}
-                          >
-                            <Edit3 size={13} />
-                            Edit
-                          </button>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              className="btn btn-sm"
+                              disabled={!canEdit}
+                              title={
+                                canEdit
+                                  ? 'Edit user details and permissions'
+                                  : 'Only SUPER_ADMIN can edit a SUPER_ADMIN account'
+                              }
+                              onClick={() => openEditModal(u)}
+                            >
+                              <Edit3 size={13} />
+                              Edit
+                            </button>
+                            <button
+                              className="btn btn-sm"
+                              disabled={!u.employee_id}
+                              title={
+                                u.employee_id
+                                  ? 'Issue or re-issue a one-time Android device token for this user'
+                                  : 'User needs an employee profile before device assignment'
+                              }
+                              onClick={() => openTokenModal(u)}
+                            >
+                              <KeyRound size={13} />
+                              Token
+                            </button>
+                            <button
+                              className="btn btn-danger btn-sm"
+                              disabled={!canEdit || u.id === currentUserId}
+                              title={
+                                u.id === currentUserId
+                                  ? 'You cannot delete your own account'
+                                  : !canEdit
+                                    ? 'Only SUPER_ADMIN can delete a SUPER_ADMIN account'
+                                    : 'Delete user'
+                              }
+                              onClick={() => void handleDeleteUser(u)}
+                            >
+                              <Trash2 size={13} />
+                              Delete
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -459,6 +590,91 @@ export const UsersView: React.FC<Props> = ({ isSuperAdmin, isAdmin }) => {
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving}>
                 {saving ? 'Saving...' : modalMode === 'create' ? 'Create User' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Issue / Re-issue Device Token Modal for User */}
+      {tokenUser && (
+        <div className="modal-backdrop">
+          <form className="modal" onSubmit={handleIssueUserToken}>
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title" style={{ fontSize: 17 }}>
+                Issue Device Token for {tokenUser.full_name}
+              </h3>
+              <button type="button" className="btn btn-sm" onClick={() => setTokenUser(null)}>
+                Close
+              </button>
+            </div>
+
+            <div className="muted">
+              Generates a single-use Android activation token assigned to{' '}
+              <strong>{tokenUser.full_name}</strong> ({tokenUser.employee_code || tokenUser.email}).
+            </div>
+
+            {tokenError && <div className="alert alert-error">{tokenError}</div>}
+
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="ut-dev-code">Device Code *</label>
+                <input
+                  id="ut-dev-code"
+                  className="input"
+                  required
+                  value={tokenDeviceCode}
+                  onChange={(e) => setTokenDeviceCode(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="ut-ttl">Expires In (minutes)</label>
+                <input
+                  id="ut-ttl"
+                  type="number"
+                  min={5}
+                  max={1440}
+                  className="input"
+                  value={tokenTtl}
+                  onChange={(e) => setTokenTtl(Number(e.target.value) || 60)}
+                />
+              </div>
+            </div>
+
+            {issuedToken && (
+              <div className="alert alert-success">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontWeight: 700 }}>
+                    One-Time Token for {issuedToken.device_code}:
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <input
+                      readOnly
+                      className="input mono"
+                      style={{ flex: 1, fontSize: 14, fontWeight: 700 }}
+                      value={issuedToken.enrollment_token}
+                      onClick={(e) => e.currentTarget.select()}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void copyUserToken()}
+                    >
+                      {copiedToken ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedToken ? 'Copied!' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button type="button" className="btn" onClick={() => setTokenUser(null)}>
+                Done
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={issuingToken}>
+                {issuingToken ? 'Generating...' : issuedToken ? 'Generate New Token' : 'Generate Token'}
               </button>
             </div>
           </form>

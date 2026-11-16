@@ -107,6 +107,15 @@ public final class ApiDtos {
         @NotBlank @JsonProperty("device_status") String deviceStatus
     ) {}
 
+    public record ReassignDeviceRequest(
+        @JsonProperty("assigned_employee_id") String assignedEmployeeId
+    ) {}
+
+    public record ReissueDeviceTokenRequest(
+        @JsonProperty("assigned_employee_id") String assignedEmployeeId,
+        @JsonProperty("expires_in_minutes") Integer expiresInMinutes
+    ) {}
+
     public record EmployeeRequest(
         @NotBlank @JsonProperty("employee_code") String employeeCode,
         @NotBlank @JsonProperty("full_name") String fullName,
@@ -123,6 +132,8 @@ public final class ApiDtos {
         @JsonProperty("phone_number") String phoneNumber,
         @JsonProperty("caller_number") String callerNumber,
         @JsonProperty("receiver_number") String receiverNumber,
+        @JsonProperty("caller_name") String callerName,
+        @JsonProperty("receiver_name") String receiverName,
         @NotBlank String direction,
         @NotBlank @JsonProperty("call_state") String callState,
         @JsonProperty("call_start_utc") long callStartUtc,
@@ -250,10 +261,13 @@ public final class ApiDtos {
         @JsonProperty("employee_id") String employeeId,
         @JsonProperty("employee_name") String employeeName,
         @JsonProperty("employee_code") String employeeCode,
+        @JsonProperty("employee_phone") String employeePhone,
         String department,
         @JsonProperty("phone_number") String phoneNumber,
         @JsonProperty("caller_number") String callerNumber,
         @JsonProperty("receiver_number") String receiverNumber,
+        @JsonProperty("caller_name") String callerName,
+        @JsonProperty("receiver_name") String receiverName,
         String direction,
         @JsonProperty("call_state") String callState,
         @JsonProperty("call_start_utc") Long callStartUtc,

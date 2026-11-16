@@ -171,6 +171,7 @@ class CcmsBackendIntegrationTest {
                     Map.entry("phone_number", "+15550109988"),
                     Map.entry("caller_number", "+15550109988"),
                     Map.entry("receiver_number", "+15550100001"),
+                    Map.entry("caller_name", "Jordan Client"),
                     Map.entry("direction", "INCOMING"),
                     Map.entry("call_state", "COMPLETED"),
                     Map.entry("call_start_utc", now - 60_000),
@@ -278,6 +279,8 @@ class CcmsBackendIntegrationTest {
             .andExpect(jsonPath("$.content[0].phone_number").value("+15550109988"))
             .andExpect(jsonPath("$.content[0].caller_number").value("+15550109988"))
             .andExpect(jsonPath("$.content[0].receiver_number").value("+15550100001"))
+            .andExpect(jsonPath("$.content[0].caller_name").value("Jordan Client"))
+            .andExpect(jsonPath("$.content[0].receiver_name").value("Alex Rivera"))
             .andExpect(jsonPath("$.content[0].has_audio_blob").value(true));
 
         // 11. Create ADMIN and MANAGER users with full employee details
@@ -374,5 +377,75 @@ class CcmsBackendIntegrationTest {
                     "password", "WorkerPass#2026"
                 ))))
             .andExpect(status().isTooManyRequests());
+
+        // 13. Reassign device & reissue enrollment token for another user, then delete worker user cleanly
+        MvcResult workerCreateRes = mockMvc.perform(get("/api/v1/users")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andReturn();
+        String workerUserId = null;
+        String workerEmpId = null;
+        for (JsonNode u : objectMapper.readTree(workerCreateRes.getResponse().getContentAsString())) {
+            if ("worker@test.ccms.local".equals(u.get("email").asText())) {
+                workerUserId = u.get("id").asText();
+                workerEmpId = u.get("employee_id").asText();
+            }
+        }
+        assertThat(workerUserId).isNotBlank();
+
+        // Reassign device directly to workerEmpId
+        mockMvc.perform(patch("/api/v1/devices/" + deviceUuid + "/assign")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("assigned_employee_id", workerEmpId))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.assignedEmployeeId").value(workerEmpId));
+
+        // Re-issue enrollment token for existing device_code & enroll a replacement device UUID
+        MvcResult reissueRes = mockMvc.perform(post("/api/v1/devices/" + deviceUuid + "/reissue-token")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "assigned_employee_id", workerEmpId,
+                    "expires_in_minutes", 30
+                ))))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.device_code").value("DEV-ALPHA-01"))
+            .andReturn();
+        String reissuedToken = objectMapper.readTree(reissueRes.getResponse().getContentAsString())
+            .get("enrollment_token").asText();
+
+        mockMvc.perform(post("/api/v1/devices/enroll")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "enrollment_token", reissuedToken,
+                    "device_uuid", UUID.randomUUID().toString(),
+                    "device_code", "DEV-ALPHA-01",
+                    "manufacturer", "Samsung",
+                    "model", "Galaxy A54",
+                    "android_version", "14",
+                    "api_level", 34,
+                    "app_version", "1.0.0",
+                    "consent_accepted", true,
+                    "consent_policy_version", "2026.1"
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.assigned_employee_name").value("Worker User"));
+
+        // Admin deletes worker user and can re-register the same email afterward
+        mockMvc.perform(delete("/api/v1/users/" + workerUserId)
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/v1/users")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "email", "worker@test.ccms.local",
+                    "password", "WorkerPass#2026",
+                    "full_name", "Worker Reborn"
+                ))))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.employee_id").isNotEmpty());
     }
 }

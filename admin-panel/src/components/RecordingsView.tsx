@@ -307,11 +307,11 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
           </div>
 
           <div className="field">
-            <label htmlFor="rec-phone">Phone Number</label>
+            <label htmlFor="rec-phone">Phone Number or Name</label>
             <input
               id="rec-phone"
               className="input"
-              placeholder="Search digits..."
+              placeholder="Search digits or name..."
               value={phoneNumber}
               onChange={(e) => {
                 setPhoneNumber(e.target.value);
@@ -360,7 +360,19 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                 <div style={{ fontWeight: 700, fontSize: 14 }}>
                   {activeRec.employee_name || 'Unassigned Device'} ·{' '}
                   <span className="mono">
-                    {activeRec.caller_number || 'Unknown'} → {activeRec.receiver_number || activeRec.phone_number || 'Unknown'}
+                    {[
+                      activeRec.caller_name,
+                      activeRec.caller_number || (activeRec.direction === 'INCOMING' ? activeRec.phone_number : null),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'Unknown'}{' '}
+                    →{' '}
+                    {[
+                      activeRec.receiver_name,
+                      activeRec.receiver_number || (activeRec.direction === 'OUTGOING' ? activeRec.phone_number : null),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'Unknown'}
                   </span>
                 </div>
                 <div className="muted">
@@ -434,24 +446,51 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                       <div style={{ fontWeight: 600 }}>
                         {rec.employee_name || 'Unassigned'}
                       </div>
+                      {rec.employee_phone && (
+                        <div className="mono" style={{ fontSize: 12 }}>
+                          {rec.employee_phone}
+                        </div>
+                      )}
                       <div className="muted">
                         {rec.employee_code || '—'}
                         {rec.department ? ` · ${rec.department}` : ''}
                       </div>
                     </td>
                     <td>
-                      <div style={{ fontSize: 12 }}>
-                        <span className="muted">Caller: </span>
-                        <span className="mono">
-                          {rec.caller_number || (rec.direction === 'INCOMING' ? rec.phone_number : null) || 'Private / Unknown'}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 12 }}>
-                        <span className="muted">Receiver: </span>
-                        <span className="mono">
-                          {rec.receiver_number || (rec.direction === 'OUTGOING' ? rec.phone_number : null) || 'Private / Unknown'}
-                        </span>
-                      </div>
+                      {(() => {
+                        const cNum =
+                          rec.caller_number ||
+                          (rec.direction === 'INCOMING' ? rec.phone_number : rec.employee_phone) ||
+                          null;
+                        const cName =
+                          rec.caller_name ||
+                          (rec.direction === 'OUTGOING' ? rec.employee_name : null);
+                        const rNum =
+                          rec.receiver_number ||
+                          (rec.direction === 'OUTGOING' ? rec.phone_number : rec.employee_phone) ||
+                          null;
+                        const rName =
+                          rec.receiver_name ||
+                          (rec.direction === 'INCOMING' ? rec.employee_name : null);
+                        const formatParty = (name: string | null, num: string | null) => {
+                          if (name && num) return `${name} · ${num}`;
+                          if (num) return num;
+                          if (name) return name;
+                          return 'Private / Unknown';
+                        };
+                        return (
+                          <>
+                            <div style={{ fontSize: 12 }}>
+                              <span className="muted">Caller: </span>
+                              <span className="mono">{formatParty(cName, cNum)}</span>
+                            </div>
+                            <div style={{ fontSize: 12 }}>
+                              <span className="muted">Receiver: </span>
+                              <span className="mono">{formatParty(rName, rNum)}</span>
+                            </div>
+                          </>
+                        );
+                      })()}
                       <div className="muted">
                         {rec.direction || '—'} ·{' '}
                         {rec.call_start_utc

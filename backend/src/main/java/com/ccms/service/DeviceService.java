@@ -91,6 +91,16 @@ public class DeviceService {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Enrollment token expired");
         }
 
+        DeviceEntity conflicting = deviceRepository.findByDeviceCode(enrollment.getDeviceCode()).orElse(null);
+        if (conflicting != null && !conflicting.getDeviceUuid().equals(req.deviceUuid())) {
+            String replacedCode = conflicting.getDeviceCode() + "_REPL_" + conflicting.getDeviceUuid().substring(0, 6);
+            conflicting.setDeviceCode(replacedCode.length() > 64 ? replacedCode.substring(0, 64) : replacedCode);
+            conflicting.setDeviceStatus("REPLACED");
+            conflicting.setDeletedAt(Instant.now());
+            conflicting.setUpdatedAt(Instant.now());
+            deviceRepository.saveAndFlush(conflicting);
+        }
+
         DeviceEntity device = deviceRepository.findByDeviceUuidAndDeletedAtIsNull(req.deviceUuid())
             .orElseGet(DeviceEntity::new);
         device.setDeviceUuid(req.deviceUuid());
@@ -207,6 +217,47 @@ public class DeviceService {
         DeviceEntity saved = deviceRepository.save(device);
         auditService.log("USER", adminUserId, "DEVICE_STATUS_UPDATED", "DEVICE", deviceUuid, "{\"status\":\"" + newStatus + "\"}");
         return saved;
+    }
+
+    @Transactional
+    public DeviceEntity reassignDevice(String deviceUuid, String assignedEmployeeId, String adminUserId) {
+        DeviceEntity device = getDevice(deviceUuid);
+        String cleanEmployeeId = (assignedEmployeeId != null && !assignedEmployeeId.isBlank())
+            ? assignedEmployeeId.trim()
+            : null;
+        if (cleanEmployeeId != null) {
+            employeeRepository.findByIdAndDeletedAtIsNull(cleanEmployeeId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Assigned employee not found"));
+        }
+        device.setAssignedEmployeeId(cleanEmployeeId);
+        device.setUpdatedAt(Instant.now());
+        DeviceEntity saved = deviceRepository.save(device);
+        auditService.log(
+            "USER",
+            adminUserId,
+            "DEVICE_REASSIGNED",
+            "DEVICE",
+            deviceUuid,
+            "{\"assigned_employee_id\":\"" + (cleanEmployeeId == null ? "" : cleanEmployeeId) + "\"}"
+        );
+        return saved;
+    }
+
+    @Transactional
+    public ApiDtos.CreateEnrollmentTokenResponse reissueTokenForDevice(
+        String deviceUuid,
+        String assignedEmployeeId,
+        Integer expiresInMinutes,
+        String adminUserId
+    ) {
+        DeviceEntity device = getDevice(deviceUuid);
+        String targetEmployeeId = (assignedEmployeeId != null && !assignedEmployeeId.isBlank())
+            ? assignedEmployeeId.trim()
+            : device.getAssignedEmployeeId();
+        return createEnrollmentToken(
+            new ApiDtos.CreateEnrollmentTokenRequest(device.getDeviceCode(), targetEmployeeId, expiresInMinutes),
+            adminUserId
+        );
     }
 
     @Transactional

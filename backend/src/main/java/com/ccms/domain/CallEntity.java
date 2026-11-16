@@ -25,6 +25,12 @@ public class CallEntity {
     @Column(name = "receiver_number", length = 64)
     private String receiverNumber;
 
+    @Column(name = "caller_name", length = 150)
+    private String callerName;
+
+    @Column(name = "receiver_name", length = 150)
+    private String receiverName;
+
     @Column(nullable = false, length = 16)
     private String direction;
 
@@ -73,6 +79,10 @@ public class CallEntity {
     public void setCallerNumber(String v) { this.callerNumber = v; }
     public String getReceiverNumber() { return receiverNumber; }
     public void setReceiverNumber(String v) { this.receiverNumber = v; }
+    public String getCallerName() { return callerName; }
+    public void setCallerName(String v) { this.callerName = v; }
+    public String getReceiverName() { return receiverName; }
+    public void setReceiverName(String v) { this.receiverName = v; }
     public String getDirection() { return direction; }
     public void setDirection(String v) { this.direction = v; }
     public String getCallState() { return callState; }

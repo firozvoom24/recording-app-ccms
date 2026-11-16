@@ -44,4 +44,14 @@ public class UserController {
     ) {
         return userService.updateUser(userId, req, principal);
     }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public void deleteUser(
+        @PathVariable("id") String userId,
+        @AuthenticationPrincipal CcmsPrincipal principal
+    ) {
+        userService.deleteUser(userId, principal);
+    }
 }

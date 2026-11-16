@@ -6,4 +6,6 @@ import java.util.Optional;
 
 public interface RefreshTokenRepository extends JpaRepository<RefreshTokenEntity, String> {
     Optional<RefreshTokenEntity> findByTokenHashAndRevokedAtIsNull(String tokenHash);
+    java.util.List<RefreshTokenEntity> findByUserIdAndRevokedAtIsNull(String userId);
+    java.util.List<RefreshTokenEntity> findByDeviceUuidAndRevokedAtIsNull(String deviceUuid);
 }

@@ -10,6 +10,8 @@ import java.util.Optional;
 
 public interface DeviceRepository extends JpaRepository<DeviceEntity, String> {
     Optional<DeviceEntity> findByDeviceUuidAndDeletedAtIsNull(String deviceUuid);
+    Optional<DeviceEntity> findByDeviceCode(String deviceCode);
+    java.util.List<DeviceEntity> findByAssignedEmployeeIdAndDeletedAtIsNull(String assignedEmployeeId);
     Page<DeviceEntity> findByDeletedAtIsNull(Pageable pageable);
 
     long countByDeletedAtIsNull();

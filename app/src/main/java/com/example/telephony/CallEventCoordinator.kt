@@ -15,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class CallEventCoordinator(
     private val context: Context,
@@ -24,6 +26,7 @@ class CallEventCoordinator(
     private val syncScheduler: SyncScheduler,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val transitionMutex = Mutex()
     private var lastBlockedStart: RecordingStartResult.Blocked? = null
 
     fun onCallScreened(phoneNumber: String?, direction: CallDirection, rejectedBySystem: Boolean = false) {
@@ -34,7 +37,9 @@ class CallEventCoordinator(
         val event = stateMachine.onTelephonyRinging(incomingNumber, simSlotIndex)
         if (event is CallTransitionEvent.CallStarted) {
             scope.launch {
-                repository.persistActiveCallStart(event.context)
+                transitionMutex.withLock {
+                    repository.persistActiveCallStart(event.context)
+                }
             }
         }
     }
@@ -44,14 +49,18 @@ class CallEventCoordinator(
         when (event) {
             is CallTransitionEvent.CallStarted -> {
                 scope.launch {
-                    repository.persistActiveCallStart(event.context)
-                    maybeStartRecording(event.context)
+                    transitionMutex.withLock {
+                        repository.persistActiveCallStart(event.context)
+                        maybeStartRecording(event.context)
+                    }
                 }
             }
             is CallTransitionEvent.CallAnswered -> {
                 scope.launch {
-                    repository.persistActiveCallStart(event.context)
-                    maybeStartRecording(event.context)
+                    transitionMutex.withLock {
+                        repository.persistActiveCallStart(event.context)
+                        maybeStartRecording(event.context)
+                    }
                 }
             }
             else -> Unit
@@ -62,54 +71,72 @@ class CallEventCoordinator(
         val event = stateMachine.onTelephonyIdle(rejectedHint)
         if (event is CallTransitionEvent.CallFinished) {
             scope.launch {
-                val stopResult = if (recordingEngine.isRecording()) {
-                    recordingEngine.stopAndEncryptRecording(interrupted = false)
-                } else {
-                    null
-                }
-                val blocked = lastBlockedStart
-                lastBlockedStart = null
+                transitionMutex.withLock {
+                    val stopResult = if (recordingEngine.isRecording()) {
+                        recordingEngine.stopAndEncryptRecording(interrupted = false)
+                    } else {
+                        null
+                    }
+                    val blocked = lastBlockedStart
+                    lastBlockedStart = null
 
-                val baseOutcome = event.outcome
-                var remoteNumber = CallNumberResolver.sanitizePhoneNumber(baseOutcome.phoneNumber)
-                if (remoteNumber == null) {
-                    // Android Telecom often flushes the CallLog row ~500-1200ms after IDLE
-                    delay(1200L)
-                }
-                val callLogEntry = CallNumberResolver.resolveCallLogEntry(
-                    context = context,
-                    callStartUtc = baseOutcome.callStartUtc,
-                    callEndUtc = baseOutcome.callEndUtc,
-                )
-                if (remoteNumber == null) {
-                    remoteNumber = callLogEntry?.phoneNumber
-                }
-                val resolvedDirection = if (remoteNumber == baseOutcome.phoneNumber) {
-                    baseOutcome.direction
-                } else {
-                    callLogEntry?.direction ?: baseOutcome.direction
-                }
-                val ownSimNumber = CallNumberResolver.resolveOwnSimNumber(context, baseOutcome.simSlotIndex)
-                val callerNumber = if (resolvedDirection == CallDirection.OUTGOING) ownSimNumber else remoteNumber
-                val receiverNumber = if (resolvedDirection == CallDirection.OUTGOING) remoteNumber else ownSimNumber
+                    val baseOutcome = event.outcome
+                    var remoteNumber = CallNumberResolver.sanitizePhoneNumber(baseOutcome.phoneNumber)
+                    var callLogEntry = CallNumberResolver.resolveCallLogEntry(
+                        context = context,
+                        callStartUtc = baseOutcome.callStartUtc,
+                        callEndUtc = baseOutcome.callEndUtc,
+                    )
+                    if (callLogEntry == null ||
+                        (remoteNumber == null && callLogEntry.phoneNumber == null) ||
+                        (remoteNumber != null && !samePhoneTail(remoteNumber, callLogEntry.phoneNumber))
+                    ) {
+                        // Android Telecom often flushes the CallLog row ~500-1200ms after IDLE
+                        delay(1200L)
+                        callLogEntry = CallNumberResolver.resolveCallLogEntry(
+                            context = context,
+                            callStartUtc = baseOutcome.callStartUtc,
+                            callEndUtc = baseOutcome.callEndUtc,
+                        )
+                    }
+                    if (remoteNumber == null) {
+                        remoteNumber = callLogEntry?.phoneNumber
+                    }
+                    val resolvedDirection = if (remoteNumber == baseOutcome.phoneNumber) {
+                        baseOutcome.direction
+                    } else {
+                        callLogEntry?.direction ?: baseOutcome.direction
+                    }
+                    val ownSimNumber = CallNumberResolver.resolveOwnSimNumber(context, baseOutcome.simSlotIndex)
+                    val device = repository.deviceFlow.firstOrNull()
+                    val ownName = device?.assignedEmployeeName?.takeIf { it.isNotBlank() }
+                    val remoteName = callLogEntry?.contactName
 
-                val enrichedOutcome = baseOutcome.copy(
-                    direction = resolvedDirection,
-                    phoneNumber = remoteNumber,
-                    callerNumber = callerNumber,
-                    receiverNumber = receiverNumber,
-                )
+                    val callerNumber = if (resolvedDirection == CallDirection.OUTGOING) ownSimNumber else remoteNumber
+                    val receiverNumber = if (resolvedDirection == CallDirection.OUTGOING) remoteNumber else ownSimNumber
+                    val callerName = if (resolvedDirection == CallDirection.OUTGOING) ownName else remoteName
+                    val receiverName = if (resolvedDirection == CallDirection.OUTGOING) remoteName else ownName
 
-                repository.finalizeCallAndRecording(
-                    outcome = enrichedOutcome,
-                    recordingStartBlocked = blocked,
-                    recordingStopResult = stopResult,
-                )
-                val config = repository.configFlow.firstOrNull()
-                syncScheduler.triggerImmediateSync(
-                    wifiOnly = config?.wifiOnlyUpload ?: false,
-                    requireCharging = config?.requireChargingForUpload ?: false,
-                )
+                    val enrichedOutcome = baseOutcome.copy(
+                        direction = resolvedDirection,
+                        phoneNumber = remoteNumber,
+                        callerNumber = callerNumber,
+                        receiverNumber = receiverNumber,
+                        callerName = callerName,
+                        receiverName = receiverName,
+                    )
+
+                    repository.finalizeCallAndRecording(
+                        outcome = enrichedOutcome,
+                        recordingStartBlocked = blocked,
+                        recordingStopResult = stopResult,
+                    )
+                    val config = repository.configFlow.firstOrNull()
+                    syncScheduler.triggerImmediateSync(
+                        wifiOnly = config?.wifiOnlyUpload ?: false,
+                        requireCharging = config?.requireChargingForUpload ?: false,
+                    )
+                }
             }
         }
     }
@@ -161,5 +188,13 @@ class CallEventCoordinator(
                 lastBlockedStart = start
             }
         }
+    }
+
+    private fun samePhoneTail(a: String?, b: String?): Boolean {
+        val da = a?.filter { it.isDigit() } ?: return false
+        val db = b?.filter { it.isDigit() } ?: return false
+        if (da.isEmpty() || db.isEmpty()) return false
+        val len = minOf(7, da.length, db.length)
+        return da.takeLast(len) == db.takeLast(len)
     }
 }

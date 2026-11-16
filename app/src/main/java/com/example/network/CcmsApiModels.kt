@@ -83,6 +83,8 @@ data class CreateCallRequest(
     @Json(name = "phone_number") val phoneNumber: String?,
     @Json(name = "caller_number") val callerNumber: String? = null,
     @Json(name = "receiver_number") val receiverNumber: String? = null,
+    @Json(name = "caller_name") val callerName: String? = null,
+    @Json(name = "receiver_name") val receiverName: String? = null,
     val direction: String,
     @Json(name = "call_state") val callState: String,
     @Json(name = "call_start_utc") val callStartUtc: Long,

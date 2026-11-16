@@ -125,6 +125,10 @@ data class CallEntity(
     val callerNumber: String? = null,
     @ColumnInfo(name = "receiver_number")
     val receiverNumber: String? = null,
+    @ColumnInfo(name = "caller_name")
+    val callerName: String? = null,
+    @ColumnInfo(name = "receiver_name")
+    val receiverName: String? = null,
     val direction: String,
     @ColumnInfo(name = "call_state")
     val callState: String,

@@ -28,6 +28,8 @@ data class CompletedCallOutcome(
     val connectedDurationMs: Long,
     val callerNumber: String? = null,
     val receiverNumber: String? = null,
+    val callerName: String? = null,
+    val receiverName: String? = null,
 )
 
 sealed interface CallTransitionEvent {

@@ -181,6 +181,12 @@ class CcmsAdminApiClient {
     });
   }
 
+  deleteUser(userId: string): Promise<void> {
+    return this.request<void>(`/api/v1/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
+  }
+
   listEmployees(size = 100): Promise<PageResponse<EmployeeRecord>> {
     return this.request<PageResponse<EmployeeRecord>>(`/api/v1/employees?size=${size}`);
   }
@@ -254,6 +260,30 @@ class CcmsAdminApiClient {
       method: 'PATCH',
       body: JSON.stringify({ device_status: deviceStatus }),
     });
+  }
+
+  reassignDevice(deviceUuid: string, assignedEmployeeId: string | null): Promise<DeviceRecord> {
+    return this.request<DeviceRecord>(`/api/v1/devices/${encodeURIComponent(deviceUuid)}/assign`, {
+      method: 'PATCH',
+      body: JSON.stringify({ assigned_employee_id: assignedEmployeeId }),
+    });
+  }
+
+  reissueDeviceToken(
+    deviceUuid: string,
+    assignedEmployeeId?: string | null,
+    expiresInMinutes = 60
+  ): Promise<EnrollmentTokenResponse> {
+    return this.request<EnrollmentTokenResponse>(
+      `/api/v1/devices/${encodeURIComponent(deviceUuid)}/reissue-token`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          assigned_employee_id: assignedEmployeeId || undefined,
+          expires_in_minutes: expiresInMinutes,
+        }),
+      }
+    );
   }
 
   updateDeviceConfig(deviceUuid: string, config: DeviceConfig): Promise<DeviceConfig> {

@@ -1,9 +1,13 @@
 package com.ccms.service;
 
+import com.ccms.domain.DeviceEntity;
 import com.ccms.domain.EmployeeEntity;
+import com.ccms.domain.RefreshTokenEntity;
 import com.ccms.domain.RoleEntity;
 import com.ccms.domain.UserEntity;
+import com.ccms.repository.DeviceRepository;
 import com.ccms.repository.EmployeeRepository;
+import com.ccms.repository.RefreshTokenRepository;
 import com.ccms.repository.RoleRepository;
 import com.ccms.repository.UserRepository;
 import com.ccms.security.CcmsPrincipal;
@@ -22,6 +26,8 @@ public class UserService {
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
     private final EmployeeRepository employeeRepository;
+    private final DeviceRepository deviceRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
 
@@ -29,12 +35,16 @@ public class UserService {
         UserRepository userRepository,
         RoleRepository roleRepository,
         EmployeeRepository employeeRepository,
+        DeviceRepository deviceRepository,
+        RefreshTokenRepository refreshTokenRepository,
         PasswordEncoder passwordEncoder,
         AuditService auditService
     ) {
         this.userRepository = userRepository;
         this.roleRepository = roleRepository;
         this.employeeRepository = employeeRepository;
+        this.deviceRepository = deviceRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.auditService = auditService;
     }
@@ -108,7 +118,8 @@ public class UserService {
             req.employeeCode(),
             req.department(),
             req.phoneExtension(),
-            req.managerId()
+            req.managerId(),
+            true
         );
 
         auditService.log("USER", actor.id(), "USER_CREATED", "USER", saved.getId(), null);
@@ -148,11 +159,65 @@ public class UserService {
             req.employeeCode(),
             req.department(),
             req.phoneExtension(),
-            req.managerId()
+            req.managerId(),
+            false
         );
 
         auditService.log("USER", actor.id(), "USER_UPDATED", "USER", saved.getId(), null);
         return toSummary(saved, linked, loadEmployeeMap());
+    }
+
+    @Transactional
+    public void deleteUser(String userId, CcmsPrincipal actor) {
+        if (actor.id().equals(userId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You cannot delete your own account");
+        }
+        UserEntity target = userRepository.findById(userId)
+            .filter(u -> u.getDeletedAt() == null)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
+
+        boolean targetIsSuperAdmin = target.getRoles().stream()
+            .anyMatch(r -> "SUPER_ADMIN".equals(r.getName()));
+        if (targetIsSuperAdmin && !actor.hasRole("SUPER_ADMIN")) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only SUPER_ADMIN can delete a SUPER_ADMIN account");
+        }
+
+        Instant now = Instant.now();
+        List<RefreshTokenEntity> activeTokens = refreshTokenRepository.findByUserIdAndRevokedAtIsNull(target.getId());
+        for (RefreshTokenEntity token : activeTokens) {
+            token.setRevokedAt(now);
+            refreshTokenRepository.save(token);
+        }
+
+        EmployeeEntity linkedEmp = employeeRepository.findByUserIdAndDeletedAtIsNull(target.getId()).orElse(null);
+        if (linkedEmp != null) {
+            for (EmployeeEntity report : employeeRepository.findByManagerIdAndDeletedAtIsNull(linkedEmp.getId())) {
+                report.setManagerId(null);
+                report.setUpdatedAt(now);
+                employeeRepository.save(report);
+            }
+            for (DeviceEntity dev : deviceRepository.findByAssignedEmployeeIdAndDeletedAtIsNull(linkedEmp.getId())) {
+                dev.setAssignedEmployeeId(null);
+                dev.setUpdatedAt(now);
+                deviceRepository.save(dev);
+            }
+            String archivedCode = "DEL_" + linkedEmp.getId().substring(0, 8) + "_" + linkedEmp.getEmployeeCode();
+            linkedEmp.setEmployeeCode(archivedCode.length() > 64 ? archivedCode.substring(0, 64) : archivedCode);
+            linkedEmp.setUserId(null);
+            linkedEmp.setStatus("DELETED");
+            linkedEmp.setDeletedAt(now);
+            linkedEmp.setUpdatedAt(now);
+            employeeRepository.save(linkedEmp);
+        }
+
+        String archivedEmail = "deleted_" + target.getId().substring(0, 8) + "_" + target.getEmail();
+        target.setEmail(archivedEmail.length() > 190 ? archivedEmail.substring(0, 190) : archivedEmail);
+        target.setActive(false);
+        target.setDeletedAt(now);
+        target.setUpdatedAt(now);
+        userRepository.save(target);
+
+        auditService.log("USER", actor.id(), "USER_DELETED", "USER", target.getId(), null);
     }
 
     @Transactional
@@ -191,10 +256,12 @@ public class UserService {
         String employeeCode,
         String department,
         String phoneExtension,
-        String managerId
+        String managerId,
+        boolean createIfMissing
     ) {
         EmployeeEntity existing = employeeRepository.findByUserIdAndDeletedAtIsNull(user.getId()).orElse(null);
         boolean hasEmployeeFields =
+            createIfMissing ||
             (employeeCode != null && !employeeCode.isBlank()) ||
             (department != null && !department.isBlank()) ||
             (phoneExtension != null && !phoneExtension.isBlank()) ||

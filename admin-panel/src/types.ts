@@ -71,10 +71,13 @@ export interface RecordingSummary {
   employee_id: string | null;
   employee_name: string | null;
   employee_code: string | null;
+  employee_phone: string | null;
   department: string | null;
   phone_number: string | null;
   caller_number: string | null;
   receiver_number: string | null;
+  caller_name: string | null;
+  receiver_name: string | null;
   direction: string | null;
   call_state: string | null;
   call_start_utc: number | null;

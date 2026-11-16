@@ -1,0 +1,2 @@
+ALTER TABLE calls ADD COLUMN caller_name VARCHAR(150) NULL;
+ALTER TABLE calls ADD COLUMN receiver_name VARCHAR(150) NULL;

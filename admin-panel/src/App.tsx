@@ -159,7 +159,13 @@ export const App: React.FC = () => {
           {activeTab === 'recordings' && (
             <RecordingsView isAdmin={isAdmin} isManagerOnly={isManagerOnly} />
           )}
-          {activeTab === 'users' && <UsersView isSuperAdmin={isSuperAdmin} isAdmin={isAdmin} />}
+          {activeTab === 'users' && (
+            <UsersView
+              isSuperAdmin={isSuperAdmin}
+              isAdmin={isAdmin}
+              currentUserId={session.user_id}
+            />
+          )}
           {activeTab === 'devices' && <DevicesView isAdmin={isAdmin} />}
           {activeTab === 'audit' && isAdmin && <AuditLogsView />}
         </main>

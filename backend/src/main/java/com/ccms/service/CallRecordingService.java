@@ -61,12 +61,15 @@ public class CallRecordingService {
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Device not found"));
 
         String empNumber = null;
+        String empName = null;
         if (device.getAssignedEmployeeId() != null) {
-            empNumber = employeeRepository.findByIdAndDeletedAtIsNull(device.getAssignedEmployeeId())
-                .map(EmployeeEntity::getPhoneExtension)
-                .filter(s -> s != null && !s.isBlank())
-                .map(String::trim)
-                .orElse(null);
+            EmployeeEntity emp = employeeRepository.findByIdAndDeletedAtIsNull(device.getAssignedEmployeeId()).orElse(null);
+            if (emp != null) {
+                empName = emp.getFullName();
+                if (emp.getPhoneExtension() != null && !emp.getPhoneExtension().isBlank()) {
+                    empNumber = emp.getPhoneExtension().trim();
+                }
+            }
         }
         boolean isOutgoing = "OUTGOING".equalsIgnoreCase(req.direction());
         String remoteNumber = firstNonBlank(
@@ -81,6 +84,14 @@ public class CallRecordingService {
             req.receiverNumber(),
             isOutgoing ? remoteNumber : empNumber
         );
+        String callerName = firstNonBlank(
+            req.callerName(),
+            isOutgoing ? empName : null
+        );
+        String receiverName = firstNonBlank(
+            req.receiverName(),
+            isOutgoing ? null : empName
+        );
 
         CallEntity call = callRepository.findById(req.callUuid()).orElseGet(CallEntity::new);
         call.setCallUuid(req.callUuid());
@@ -89,6 +100,8 @@ public class CallRecordingService {
         call.setPhoneNumber(remoteNumber);
         call.setCallerNumber(callerNumber);
         call.setReceiverNumber(receiverNumber);
+        call.setCallerName(callerName);
+        call.setReceiverName(receiverName);
         call.setDirection(req.direction());
         call.setCallState(req.callState());
         call.setCallStartUtc(req.callStartUtc());
@@ -132,11 +145,13 @@ public class CallRecordingService {
                 preds.add(cb.equal(root.get("direction"), direction.trim().toUpperCase()));
             }
             if (phoneNumber != null && !phoneNumber.isBlank()) {
-                String pattern = "%" + phoneNumber.trim() + "%";
+                String pattern = "%" + phoneNumber.trim().toLowerCase() + "%";
                 preds.add(cb.or(
-                    cb.like(root.get("phoneNumber"), pattern),
-                    cb.like(root.get("callerNumber"), pattern),
-                    cb.like(root.get("receiverNumber"), pattern)
+                    cb.like(cb.lower(root.get("phoneNumber")), pattern),
+                    cb.like(cb.lower(root.get("callerNumber")), pattern),
+                    cb.like(cb.lower(root.get("receiverNumber")), pattern),
+                    cb.like(cb.lower(root.get("callerName")), pattern),
+                    cb.like(cb.lower(root.get("receiverName")), pattern)
                 ));
             }
             if (fromUtc != null) {
@@ -345,11 +360,13 @@ public class CallRecordingService {
                     callPreds.add(cb.equal(callRoot.get("direction"), direction.trim().toUpperCase()));
                 }
                 if (phoneNumber != null && !phoneNumber.isBlank()) {
-                    String pattern = "%" + phoneNumber.trim() + "%";
+                    String pattern = "%" + phoneNumber.trim().toLowerCase() + "%";
                     callPreds.add(cb.or(
-                        cb.like(callRoot.get("phoneNumber"), pattern),
-                        cb.like(callRoot.get("callerNumber"), pattern),
-                        cb.like(callRoot.get("receiverNumber"), pattern)
+                        cb.like(cb.lower(callRoot.get("phoneNumber")), pattern),
+                        cb.like(cb.lower(callRoot.get("callerNumber")), pattern),
+                        cb.like(cb.lower(callRoot.get("receiverNumber")), pattern),
+                        cb.like(cb.lower(callRoot.get("callerName")), pattern),
+                        cb.like(cb.lower(callRoot.get("receiverName")), pattern)
                     ));
                 }
                 if (fromUtc != null) {
@@ -406,6 +423,7 @@ public class CallRecordingService {
         String empNumber = (emp != null && emp.getPhoneExtension() != null && !emp.getPhoneExtension().isBlank())
             ? emp.getPhoneExtension().trim()
             : null;
+        String empName = emp != null ? firstNonBlank(emp.getFullName()) : null;
         boolean isOutgoing = call != null && "OUTGOING".equalsIgnoreCase(call.getDirection());
         String remoteNumber = call != null ? call.getPhoneNumber() : null;
         String callerNumber = call != null
@@ -414,6 +432,12 @@ public class CallRecordingService {
         String receiverNumber = call != null
             ? firstNonBlank(call.getReceiverNumber(), isOutgoing ? remoteNumber : empNumber)
             : null;
+        String callerName = call != null
+            ? firstNonBlank(call.getCallerName(), isOutgoing ? empName : null)
+            : null;
+        String receiverName = call != null
+            ? firstNonBlank(call.getReceiverName(), isOutgoing ? null : empName)
+            : null;
 
         return new ApiDtos.RecordingSummaryDto(
             rec.getRecordingUuid(),
@@ -421,12 +445,15 @@ public class CallRecordingService {
             rec.getDeviceUuid(),
             dev != null ? dev.getDeviceCode() : null,
             emp != null ? emp.getId() : (call != null ? call.getEmployeeId() : null),
-            emp != null ? emp.getFullName() : null,
+            empName,
             emp != null ? emp.getEmployeeCode() : null,
+            empNumber,
             emp != null ? emp.getDepartment() : null,
             remoteNumber,
             callerNumber,
             receiverNumber,
+            callerName,
+            receiverName,
             call != null ? call.getDirection() : null,
             call != null ? call.getCallState() : null,
             call != null ? call.getCallStartUtc() : null,

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, RefreshCw, Smartphone } from 'lucide-react';
+import { Check, Copy, KeyRound, RefreshCw, Smartphone, UserCog } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import type { DeviceRecord, EnrollmentTokenResponse, UserSummary } from '../types';
 
@@ -20,6 +20,12 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
   const [issuing, setIssuing] = useState(false);
   const [issuedToken, setIssuedToken] = useState<EnrollmentTokenResponse | null>(null);
   const [copied, setCopied] = useState(false);
+
+  // Per-device Reassign User / Re-issue Token modal
+  const [reassignDeviceTarget, setReassignDeviceTarget] = useState<DeviceRecord | null>(null);
+  const [reassignEmpId, setReassignEmpId] = useState('');
+  const [reassignTtl, setReassignTtl] = useState(60);
+  const [reassignBusy, setReassignBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -75,6 +81,49 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update device status');
+    }
+  };
+
+  const openReassignModal = (dev: DeviceRecord) => {
+    setReassignDeviceTarget(dev);
+    setReassignEmpId(dev.assignedEmployeeId || '');
+    setReassignTtl(60);
+    setError(null);
+  };
+
+  const handleSaveAssignmentOnly = async () => {
+    if (!reassignDeviceTarget) return;
+    setReassignBusy(true);
+    setError(null);
+    try {
+      await apiClient.reassignDevice(reassignDeviceTarget.deviceUuid, reassignEmpId || null);
+      setReassignDeviceTarget(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to reassign device');
+    } finally {
+      setReassignBusy(false);
+    }
+  };
+
+  const handleReissueFromModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reassignDeviceTarget) return;
+    setReassignBusy(true);
+    setError(null);
+    setCopied(false);
+    try {
+      const res = await apiClient.reissueDeviceToken(
+        reassignDeviceTarget.deviceUuid,
+        reassignEmpId || null,
+        reassignTtl
+      );
+      setIssuedToken(res);
+      setReassignDeviceTarget(null);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to re-issue device token');
+    } finally {
+      setReassignBusy(false);
     }
   };
 
@@ -267,9 +316,19 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
                     </td>
                     {isAdmin && (
                       <td>
-                        <button className="btn btn-sm" onClick={() => void handleToggleStatus(dev)}>
-                          {dev.deviceStatus === 'ACTIVE' ? 'Suspend' : 'Activate'}
-                        </button>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            className="btn btn-sm"
+                            title="Reassign user or re-issue one-time enrollment token for this device"
+                            onClick={() => openReassignModal(dev)}
+                          >
+                            <UserCog size={13} />
+                            Reassign / Token
+                          </button>
+                          <button className="btn btn-sm" onClick={() => void handleToggleStatus(dev)}>
+                            {dev.deviceStatus === 'ACTIVE' ? 'Suspend' : 'Activate'}
+                          </button>
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -279,6 +338,78 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
           </table>
         </div>
       </div>
+
+      {reassignDeviceTarget && (
+        <div className="modal-backdrop">
+          <form className="modal" onSubmit={handleReissueFromModal}>
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title" style={{ fontSize: 17 }}>
+                Reassign User / Re-issue Token: {reassignDeviceTarget.deviceCode}
+              </h3>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setReassignDeviceTarget(null)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="muted">
+              Update which employee owns <strong>{reassignDeviceTarget.deviceCode}</strong> immediately, or generate a new single-use activation token to re-enroll the device.
+            </div>
+
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="re-emp">Assigned User / Employee</label>
+                <select
+                  id="re-emp"
+                  className="select"
+                  value={reassignEmpId}
+                  onChange={(e) => setReassignEmpId(e.target.value)}
+                >
+                  <option value="">Unassigned</option>
+                  {users
+                    .filter((u) => u.employee_id)
+                    .map((u) => (
+                      <option key={u.employee_id!} value={u.employee_id!}>
+                        {u.full_name} ({u.employee_code || u.email})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="re-ttl">Token Expiry (minutes)</label>
+                <input
+                  id="re-ttl"
+                  type="number"
+                  min={5}
+                  max={1440}
+                  className="input"
+                  value={reassignTtl}
+                  onChange={(e) => setReassignTtl(Number(e.target.value) || 60)}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={reassignBusy}
+                onClick={() => void handleSaveAssignmentOnly()}
+              >
+                Update Assigned User Only
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={reassignBusy}>
+                <KeyRound size={14} />
+                {reassignBusy ? 'Generating...' : 'Re-issue Token for User'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

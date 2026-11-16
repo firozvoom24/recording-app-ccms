@@ -75,6 +75,8 @@ class CcmsDatabaseTest {
             phoneNumber = "+919876543210",
             callerNumber = "+919876543210",
             receiverNumber = "+919900112233",
+            callerName = "Jordan Client",
+            receiverName = "Alex Employee",
             direction = CallDirection.INCOMING.name,
             callState = CallState.COMPLETED.name,
             callStartUtc = 10_000L,
@@ -137,6 +139,8 @@ class CcmsDatabaseTest {
         assertEquals(1, storedCalls.size)
         assertEquals("+919876543210", storedCalls.first().call.callerNumber)
         assertEquals("+919900112233", storedCalls.first().call.receiverNumber)
+        assertEquals("Jordan Client", storedCalls.first().call.callerName)
+        assertEquals("Alex Employee", storedCalls.first().call.receiverName)
         assertNotNull(storedCalls.first().recording)
         assertEquals(RecordingStatus.NOT_AVAILABLE.name, storedCalls.first().recording?.status)
         assertEquals(1, db.syncQueueDao().getPendingCount())
