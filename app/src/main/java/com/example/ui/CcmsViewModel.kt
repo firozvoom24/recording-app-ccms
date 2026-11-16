@@ -1,0 +1,169 @@
+package com.example.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.Intent
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.CcmsApplication
+import com.example.data.local.entity.ConfigurationEntity
+import com.example.data.local.entity.DeviceEntity
+import com.example.data.repository.DashboardMetrics
+import com.example.network.DeviceHealthSnapshot
+import com.example.recording.DeviceCompatibilityReport
+import com.example.telephony.CallMonitorService
+import com.example.telephony.PhoneStateReceiver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface ActionFeedback {
+    data object Idle : ActionFeedback
+    data class Loading(val message: String) : ActionFeedback
+    data class Success(val message: String) : ActionFeedback
+    data class Error(val message: String) : ActionFeedback
+}
+
+class CcmsViewModel(application: Application) : AndroidViewModel(application) {
+    private val container = (application as CcmsApplication).container
+    private val repository = container.repository
+    private val syncScheduler = container.syncScheduler
+
+    val deviceState: StateFlow<DeviceEntity?> = repository.deviceFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val configState: StateFlow<ConfigurationEntity?> = repository.configFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val monitoringRunning: StateFlow<Boolean> = CallMonitorService.isRunning
+
+    val metricsState: StateFlow<DashboardMetrics> = combine(
+        repository.totalCallsFlow,
+        repository.incomingCallsFlow,
+        repository.outgoingCallsFlow,
+        repository.successfulRecordingsFlow,
+        repository.failedOrBlockedFlow,
+        repository.pendingUploadsFlow,
+        repository.localStorageBytesFlow,
+    ) { values ->
+        DashboardMetrics(
+            totalCalls = values[0] as Int,
+            incomingCalls = values[1] as Int,
+            outgoingCalls = values[2] as Int,
+            successfulRecordings = values[3] as Int,
+            failedOrBlockedRecordings = values[4] as Int,
+            pendingUploads = values[5] as Int,
+            localStorageBytes = values[6] as Long,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardMetrics())
+
+    private val _compatibilityReport = MutableStateFlow(repository.inspectCompatibility())
+    val compatibilityReport: StateFlow<DeviceCompatibilityReport> = _compatibilityReport.asStateFlow()
+
+    private val _healthSnapshot = MutableStateFlow(repository.collectHealthSnapshot())
+    val healthSnapshot: StateFlow<DeviceHealthSnapshot> = _healthSnapshot.asStateFlow()
+
+    private val _feedback = MutableStateFlow<ActionFeedback>(ActionFeedback.Idle)
+    val feedback: StateFlow<ActionFeedback> = _feedback.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.ensureInitialized()
+            refreshDiagnostics()
+            val dev = repository.deviceFlow.firstOrNull()
+            if (dev?.isEnrolled == true) {
+                ensureBackgroundAgentRunning()
+            }
+        }
+    }
+
+    fun refreshDiagnostics() {
+        _compatibilityReport.value = repository.inspectCompatibility()
+        _healthSnapshot.value = repository.collectHealthSnapshot()
+    }
+
+    fun clearFeedback() {
+        _feedback.value = ActionFeedback.Idle
+    }
+
+    fun setConsentAccepted(accepted: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.recordEmployeeConsent(accepted)
+            _feedback.value = if (accepted) {
+                ActionFeedback.Success("Privacy consent recorded.")
+            } else {
+                ActionFeedback.Error("Consent revoked; background monitoring disabled.")
+            }
+        }
+    }
+
+    fun activateWithOneTimeToken(
+        enrollmentToken: String,
+        onActivated: () -> Unit,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _feedback.value = ActionFeedback.Loading("Activating device with one-time token...")
+            val result = repository.enrollDevice(enrollmentToken = enrollmentToken)
+            result.fold(
+                onSuccess = { enrolled ->
+                    ensureBackgroundAgentRunning()
+                    _feedback.value = ActionFeedback.Success(
+                        "Activated ${enrolled.deviceCode}. Running in background.",
+                    )
+                    launch(Dispatchers.Main) { onActivated() }
+                },
+                onFailure = { err ->
+                    _feedback.value = ActionFeedback.Error(
+                        err.message ?: "Activation failed while contacting backend.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun ensureBackgroundAgentRunning() {
+        val report = repository.inspectCompatibility()
+        _compatibilityReport.value = report
+        syncScheduler.schedulePeriodicJobs(configState.value)
+
+        val phoneStateGranted = report.permissions.firstOrNull {
+            it.permission == Manifest.permission.READ_PHONE_STATE
+        }?.granted == true
+
+        if (phoneStateGranted) {
+            PhoneStateReceiver.startMonitoringServiceIfPermitted(getApplication())
+        }
+    }
+
+    fun triggerSyncNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _feedback.value = ActionFeedback.Loading("Synchronizing queued data...")
+            val result = repository.processSyncQueue()
+            result.fold(
+                onSuccess = { count ->
+                    _feedback.value = ActionFeedback.Success(
+                        if (count == 0) "Background queue is up to date." else "Synchronized $count item(s).",
+                    )
+                },
+                onFailure = { err ->
+                    _feedback.value = ActionFeedback.Error(err.message ?: "Sync failed.")
+                },
+            )
+            refreshDiagnostics()
+        }
+    }
+
+    fun stopMonitoringService() {
+        val ctx = getApplication<Application>()
+        val stopIntent = Intent(ctx, CallMonitorService::class.java).apply {
+            action = CallMonitorService.ACTION_STOP
+        }
+        ctx.startService(stopIntent)
+    }
+}

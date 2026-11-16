@@ -1,0 +1,1016 @@
+# MASTER DEVELOPMENT PROMPT
+## Enterprise Android Call Recording & Centralized Management System
+
+**Project Type:** Enterprise Android Application + Backend API + Web Admin Dashboard  
+**Project Name:** Company Call Management System (CCMS)  
+**Development Mode:** Production-oriented, end-to-end implementation  
+**Primary Objective:** Automatically record eligible incoming and outgoing cellular calls on company-owned Android devices, securely store recordings locally, synchronize them with a centralized backend, and provide authorized administrators with a web-based recording management system.
+
+---
+
+# 1. ROLE AND RESPONSIBILITY
+
+Act as a Senior Android Engineer, Backend Architect, React Developer, Database Architect, DevOps Engineer, Security Engineer, and QA Engineer.
+
+You are responsible for designing, implementing, integrating, testing, and documenting the entire application.
+
+Do not merely generate a project structure, UI screens, sample code, or architectural documentation.
+
+Build a functional, integrated application with real database persistence, real APIs, actual file storage, real authentication, and verified end-to-end workflows.
+
+You must inspect the existing development environment and repository before making changes.
+
+If an existing project is present:
+- Understand its architecture.
+- Preserve working implementations.
+- Avoid unnecessary rewrites.
+- Reuse existing configurations where appropriate.
+- Do not overwrite user code without understanding its purpose.
+
+# 2. ABSOLUTE DEVELOPMENT RULES
+
+These requirements are mandatory.
+
+1. No dummy data.
+2. No mock API responses.
+3. No fake recording files.
+4. No simulated call events presented as real calls.
+5. No hardcoded employee records.
+6. No hardcoded device records.
+7. No placeholder authentication.
+8. No fake upload-success responses.
+9. No static dashboard statistics.
+10. No buttons that do nothing.
+11. No TODO implementations in production-critical features.
+12. No pretending an unsupported Android API works.
+13. No hardcoded passwords, API keys, JWT secrets, or encryption keys.
+14. No silently swallowing errors.
+15. No claiming a feature is complete without testing it.
+
+Every displayed business record must originate from an actual database query or an actual connected device.
+
+If a feature cannot be implemented because of an Android restriction, missing OEM API, unavailable permission, or unsupported hardware:
+- Clearly identify the limitation.
+- Explain the technical reason.
+- Mark the feature as BLOCKED.
+- Provide the exact dependency required to unblock it.
+- Do not substitute an unrelated implementation and claim success.
+
+Use proper loading, empty, success, and error states.
+
+Never generate fabricated data to make an interface look populated.
+
+# 3. SYSTEM OVERVIEW
+
+Build three integrated applications.
+
+A. Android Company Application
+- Kotlin
+- Native Android
+- Jetpack components
+- Room Database
+- Android Keystore
+- WorkManager
+- Encrypted local audio storage
+
+B. Backend Application
+- PHP 8.3+
+- Laravel 12
+- Laravel Sanctum
+- MySQL 8
+- RESTful APIs
+- Azure Blob Storage SDK for PHP
+- Laravel Queues
+- Laravel Scheduler
+- OpenAPI documentation
+
+C. Web Admin Dashboard
+- React JS
+- Vite
+- TypeScript preferred
+- React Router
+- Axios or equivalent API client
+- Responsive UI
+- Role-based access control
+
+The three components must work together through documented APIs.
+
+# 4. CRITICAL ANDROID RECORDING REQUIREMENT
+
+This is the most important technical requirement.
+
+The application must support automatic recording of eligible incoming and outgoing cellular calls, including both sides of the conversation, subject to supported Android hardware and manufacturer capabilities.
+
+Do not assume that an ordinary Android application can access cellular call audio.
+
+Android restricts privileged audio sources such as:
+- VOICE_CALL
+- VOICE_UPLINK
+- VOICE_DOWNLINK
+
+Do not assume that Device Owner provisioning grants CAPTURE_AUDIO_OUTPUT permission.
+
+Before implementing the recording engine:
+
+1. Inspect the selected Android device.
+2. Identify Android version and API level.
+3. Identify manufacturer and exact device model.
+4. Check available public OEM recording APIs.
+5. Determine whether the OEM offers a supported integration or system-app deployment mechanism.
+6. Determine whether the required system permissions can legally and technically be provisioned.
+7. Test incoming cellular calls.
+8. Test outgoing cellular calls.
+9. Verify that both local and remote audio are captured.
+10. Verify recording quality and file integrity.
+
+Create a Device Compatibility Report.
+
+Recording engine must expose explicit capability states:
+
+- SUPPORTED
+- UNSUPPORTED
+- PERMISSION_REQUIRED
+- OEM_INTEGRATION_REQUIRED
+- TESTING_REQUIRED
+- RECORDING_FAILED
+
+Do not report a successful recording unless an actual audio file has been created and verified.
+
+Microphone-only recording must never be represented as two-way cellular call recording.
+
+If no supported recording mechanism is available, implement the rest of the system independently, clearly mark recording integration as blocked, and request the required OEM integration.
+
+# 5. ANDROID APPLICATION FUNCTIONAL REQUIREMENTS
+
+## 5.1 Device Registration
+
+Each company device must be registered with the backend.
+
+Registration fields:
+- Device UUID
+- Device code
+- Manufacturer
+- Model
+- Android version
+- API level
+- App version
+- Assigned employee
+- Device enrollment date
+- Last heartbeat
+- Device status
+
+Registration process:
+1. Admin creates or authorizes a device.
+2. Backend generates a secure enrollment credential.
+3. Employee/company administrator provisions the phone.
+4. App performs enrollment.
+5. Backend validates the credential.
+6. Backend registers the device.
+7. App receives its device-specific credentials.
+8. App begins normal operation.
+
+Enrollment tokens must expire and be single-use.
+
+Never use a permanent hardcoded device password.
+
+## 5.2 Call Detection
+
+Detect eligible cellular call events.
+
+Required call types:
+- INCOMING
+- OUTGOING
+- MISSED
+- REJECTED
+- ANSWERED
+- COMPLETED
+
+Capture only information accessible through legitimate Android APIs and granted permissions.
+
+Metadata:
+- Call UUID
+- Device UUID
+- Phone number, where available and permitted
+- Call direction
+- Call start timestamp
+- Call answer timestamp, where available
+- Call end timestamp
+- Duration
+- Call state
+- Recording status
+- Recording reference
+
+Do not confuse ring duration with connected-call duration.
+
+Handle:
+- Calls answered after ringing.
+- Calls rejected.
+- Missed calls.
+- Calls disconnected by either party.
+- Device restarts.
+- SIM changes.
+- Dual-SIM devices, if supported.
+- Interrupted recording sessions.
+
+The system must not fabricate call events.
+
+## 5.3 Automatic Recording
+
+Implement a recording engine through a verified, supported device-specific mechanism.
+
+Requirements:
+- Start recording automatically for eligible calls.
+- Stop recording when the call ends.
+- Maintain correct call-to-recording association.
+- Handle recording interruptions.
+- Detect empty or corrupted audio files.
+- Record actual audio duration.
+- Calculate SHA-256 checksum.
+- Validate file size and audio format.
+- Persist recording status.
+- Prevent duplicate recording records.
+
+A recording must have one of the following statuses:
+
+- NOT_AVAILABLE
+- PENDING
+- RECORDING
+- COMPLETED
+- FAILED
+- INTERRUPTED
+- UPLOAD_PENDING
+- UPLOADING
+- UPLOADED
+- VERIFIED
+
+If recording is unavailable, preserve the call metadata and store the appropriate failure status.
+
+Do not create artificial audio files.
+
+## 5.4 Local Audio Storage
+
+Store recordings in Android application-private storage.
+
+Requirements:
+- Encrypt audio files before or during persistence.
+- Use Android Keystore for encryption-key protection.
+- Use AES-256-GCM where supported.
+- Use unique file identifiers.
+- Prevent direct access by unrelated applications.
+- Never expose recordings through public file URLs.
+- Maintain recording metadata separately.
+- Verify file integrity before upload.
+
+Example storage organization:
+
+files/
+  recordings/
+    2026/
+      11/
+        {recording_uuid}.enc
+
+The folder layout may be optimized, but files must remain private and encrypted.
+
+## 5.5 Local Database
+
+Use Room Database with proper migrations.
+
+Required entities:
+
+DeviceEntity
+CallEntity
+RecordingEntity
+SyncQueueEntity
+ConfigurationEntity
+AuditEntity
+
+Implement:
+- DAO interfaces.
+- Repository layer.
+- Database migrations.
+- Transactions.
+- Indexes.
+- Foreign-key relationships.
+- Unique constraints.
+- Data consistency validation.
+
+All call metadata must persist across application restarts.
+
+## 5.6 Offline Synchronization
+
+Implement persistent background synchronization using WorkManager.
+
+Requirements:
+- Detect network availability.
+- Upload pending metadata.
+- Upload pending recordings.
+- Support retry with exponential backoff.
+- Support interrupted upload recovery.
+- Support large audio files.
+- Avoid duplicate uploads.
+- Verify SHA-256 checksum after upload.
+- Update upload status only after server verification.
+- Maintain an upload queue in Room.
+- Respect configured data and battery policies.
+
+Do not delete local recordings immediately after upload.
+
+Local deletion must only happen after:
+1. Server confirms upload.
+2. Server confirms checksum.
+3. Retention policy permits deletion.
+4. No legal hold applies.
+
+## 5.7 Device Health
+
+Collect legitimate device health information:
+- Battery level.
+- Network connectivity.
+- Last successful synchronization.
+- App version.
+- Android version.
+- Storage availability.
+- Last heartbeat.
+- Recording capability.
+- Pending upload count.
+
+Send heartbeat information to the backend at a configurable interval.
+
+Do not continuously collect unrelated personal device information.
+
+## 5.8 Configuration Management
+
+The application must retrieve authorized configuration from the backend.
+
+Supported configuration:
+- Synchronization interval.
+- Recording eligibility policy.
+- Maximum local storage allocation.
+- Local retention period.
+- Network upload policy.
+- Device activation status.
+
+A remote configuration must never override Android OS security restrictions or consent requirements.
+
+# 6. BACKEND FUNCTIONAL REQUIREMENTS
+
+Build a modular Spring Boot application.
+
+Modules:
+
+1. Authentication
+2. User Management
+3. Role Management
+4. Employee Management
+5. Device Management
+6. Device Enrollment
+7. Call Management
+8. Recording Management
+9. File Storage
+10. Synchronization
+11. Configuration Management
+12. Reporting
+13. Audit Logging
+
+Use clean architecture and maintain separation between controllers, services, repositories, entities, DTOs, and configuration.
+
+## 6.1 Authentication
+
+Implement:
+- Admin login.
+- Manager login.
+- Employee login if required.
+- JWT access tokens.
+- Refresh tokens.
+- Secure logout.
+- Token revocation.
+- Password hashing using BCrypt or Argon2.
+- Login attempt throttling.
+- Account lockout policies.
+- Password reset flow.
+
+Do not expose passwords or sensitive tokens in logs.
+
+## 6.2 Roles and Permissions
+
+Implement:
+
+SUPER_ADMIN
+ADMIN
+MANAGER
+EMPLOYEE
+
+Permissions must be enforced on the backend, not just hidden in the frontend.
+
+SUPER_ADMIN:
+- Full organization access.
+- User management.
+- Device management.
+- Recording access.
+- Configuration management.
+- Audit access.
+
+ADMIN:
+- Authorized organization management.
+- Employee assignment.
+- Device assignment.
+- Recording access according to policy.
+
+MANAGER:
+- View assigned team.
+- View authorized recordings.
+- View team reports.
+
+EMPLOYEE:
+- Access own permitted information.
+- No access to other employees' recordings.
+
+## 6.3 Database Schema
+
+Create normalized MySQL tables.
+
+Required tables:
+
+users
+roles
+permissions
+user_roles
+employees
+devices
+device_enrollments
+device_heartbeats
+calls
+recordings
+recording_uploads
+device_configurations
+audit_logs
+refresh_tokens
+organization_settings
+
+Use:
+- UUID primary keys.
+- Foreign keys.
+- Appropriate indexes.
+- UTC timestamps.
+- Created-at and updated-at fields.
+- Soft deletion where appropriate.
+- Database constraints.
+
+Use Flyway or Liquibase for schema versioning.
+
+Never use automatically generated fake records in production.
+
+## 6.4 Recording Upload API
+
+Implement secure upload using Azure Blob Storage.
+
+Preferred workflow:
+
+1. Android app requests upload authorization.
+2. Backend validates device identity.
+3. Backend verifies call and recording ownership.
+4. Backend generates a short-lived upload URL.
+5. Android uploads encrypted recording.
+6. Android reports upload completion.
+7. Backend verifies blob existence and metadata.
+8. Backend verifies checksum.
+9. Backend updates recording status.
+10. Admin can access the recording through authorized playback.
+
+Implement multipart or block-blob upload for large files where necessary.
+
+Handle:
+- Network interruptions.
+- Expired upload URLs.
+- Duplicate upload attempts.
+- Invalid checksums.
+- Unauthorized devices.
+- Storage errors.
+- Incomplete uploads.
+
+## 6.5 Required REST APIs
+
+Authentication:
+
+POST /api/v1/auth/login
+POST /api/v1/auth/refresh
+POST /api/v1/auth/logout
+
+Device:
+
+POST /api/v1/devices/enroll
+POST /api/v1/devices/register
+POST /api/v1/devices/heartbeat
+GET /api/v1/devices/config
+GET /api/v1/devices
+GET /api/v1/devices/{id}
+PATCH /api/v1/devices/{id}/status
+
+Employee:
+
+GET /api/v1/employees
+POST /api/v1/employees
+GET /api/v1/employees/{id}
+PUT /api/v1/employees/{id}
+DELETE /api/v1/employees/{id}
+
+Calls:
+
+POST /api/v1/calls
+GET /api/v1/calls
+GET /api/v1/calls/{id}
+
+Recordings:
+
+POST /api/v1/recordings/initiate
+POST /api/v1/recordings/{id}/upload-authorize
+POST /api/v1/recordings/{id}/complete
+GET /api/v1/recordings
+GET /api/v1/recordings/{id}
+GET /api/v1/recordings/{id}/play
+DELETE /api/v1/recordings/{id}
+
+Dashboard:
+
+GET /api/v1/admin/dashboard
+GET /api/v1/admin/reports/calls
+GET /api/v1/admin/reports/recordings
+GET /api/v1/admin/reports/devices
+
+Audit:
+
+GET /api/v1/audit-logs
+
+For every API:
+- Validate input.
+- Return appropriate HTTP status.
+- Use consistent response structures.
+- Handle exceptions centrally.
+- Enforce authorization.
+- Document request and response schemas in OpenAPI/Swagger.
+
+Never implement an endpoint that simply returns a hardcoded success response.
+
+# 7. WEB ADMIN DASHBOARD
+
+Build a complete React application.
+
+Use a professional enterprise dashboard design.
+
+Required pages:
+
+1. Login
+2. Dashboard
+3. Employees
+4. Employee Details
+5. Devices
+6. Device Details
+7. Call History
+8. Recording Library
+9. Recording Player
+10. Reports
+11. Audit Logs
+12. User Management
+13. Roles and Permissions
+14. System Configuration
+15. Profile and Password Management
+
+## 7.1 Dashboard
+
+Display real information from backend APIs:
+
+- Total registered devices.
+- Active devices.
+- Inactive devices.
+- Total calls.
+- Incoming calls.
+- Outgoing calls.
+- Completed calls.
+- Missed calls.
+- Successfully recorded calls.
+- Failed recordings.
+- Pending uploads.
+- Total recording storage.
+
+Every metric must be calculated from actual persisted records.
+
+Define what qualifies as an active device and document the rule.
+
+## 7.2 Recording Library
+
+Implement:
+- Search by employee.
+- Search by device.
+- Search by phone number.
+- Date-range filtering.
+- Incoming/outgoing filtering.
+- Recording status filtering.
+- Pagination.
+- Sorting.
+- Recording details.
+
+Do not download an entire recording library to the browser.
+
+## 7.3 Recording Player
+
+Build a functional audio player.
+
+Requirements:
+- Secure authorized playback.
+- Play/pause.
+- Seek.
+- Duration.
+- Volume.
+- Playback errors.
+- Loading state.
+- Download where permitted.
+
+The audio player must retrieve real audio from authorized backend endpoints.
+
+Do not use generated sample audio.
+
+## 7.4 Device Management
+
+Show:
+- Device code.
+- Assigned employee.
+- Manufacturer/model.
+- Android version.
+- App version.
+- Last heartbeat.
+- Last synchronization.
+- Battery level.
+- Available storage.
+- Recording capability.
+- Pending uploads.
+- Device status.
+
+Implement actual device activation/deactivation workflows.
+
+## 7.5 Reporting
+
+Reports must use real database queries.
+
+Support:
+- Daily call reports.
+- Weekly call reports.
+- Monthly call reports.
+- Employee-wise reports.
+- Device-wise reports.
+- Incoming/outgoing summaries.
+- Recording success/failure reports.
+- Storage utilization.
+
+Export CSV or Excel only from actual report results.
+
+# 8. PRIVACY AND SECURITY REQUIREMENTS
+
+This system processes private conversations.
+
+Implement privacy by design.
+
+Mandatory:
+- Explicit employee consent.
+- Appropriate caller notification.
+- Organization recording policy.
+- Restricted recording access.
+- Role-based access control.
+- Recording access audit logs.
+- Encryption in transit.
+- Encryption at rest.
+- Secure key management.
+- Configurable retention.
+- Authorized deletion.
+- Legal hold support where applicable.
+- Secure credential rotation.
+
+Follow applicable Indian privacy and telecommunications laws, including relevant DPDP requirements and any applicable sector-specific obligations.
+
+Do not build covert recording functionality.
+
+Do not attempt to bypass Android permission restrictions, Play Protect, or device security.
+
+# 9. DEVICE MANAGEMENT
+
+Support company-owned Android devices using Android Enterprise Fully Managed / Dedicated Device provisioning where appropriate.
+
+Implement or integrate a compatible EMM solution.
+
+Support:
+- Managed app installation.
+- Device enrollment.
+- Device configuration.
+- Managed app updates.
+- Device status monitoring.
+- Device deactivation.
+- Authorized remote wipe.
+
+Important: Device Owner privileges do not automatically grant privileged cellular audio access.
+
+# 10. DEVOPS AND DEPLOYMENT
+
+Prepare production deployment configurations.
+
+Backend:
+- Ubuntu 24.04.
+- Java runtime.
+- Spring Boot application.
+- MySQL.
+- Nginx.
+- HTTPS.
+- Environment-based configuration.
+- Log rotation.
+
+Admin:
+- Production React build.
+- Nginx static hosting.
+- Secure API configuration.
+
+Storage:
+- Private Azure Blob Storage container.
+- Restricted access.
+- Encryption.
+- Lifecycle management.
+- Retention rules.
+
+Create:
+- Production Dockerfiles where appropriate.
+- Docker Compose for development infrastructure.
+- Nginx configuration.
+- Environment variable templates.
+- Database migration scripts.
+- Deployment instructions.
+- Backup procedures.
+- Restore procedures.
+- Health-check endpoints.
+
+Never commit real secrets to Git.
+
+# 11. TESTING REQUIREMENTS
+
+Testing must be implemented at every layer.
+
+Android:
+- Device enrollment tests.
+- Database persistence tests.
+- Call event handling tests.
+- Recording engine tests on actual supported hardware.
+- Incoming call tests.
+- Outgoing call tests.
+- Both-side audio verification.
+- Interrupted recording tests.
+- Offline synchronization tests.
+- Application restart tests.
+- Encryption tests.
+
+Backend:
+- Authentication tests.
+- Authorization tests.
+- Device registration tests.
+- Call creation tests.
+- Recording upload tests.
+- Checksum validation tests.
+- Storage access tests.
+- API integration tests.
+- Database migration tests.
+
+Admin:
+- Authentication tests.
+- Role access tests.
+- Real API integration tests.
+- Recording playback tests.
+- Search/filter tests.
+- Pagination tests.
+- Error handling tests.
+
+End-to-end:
+1. Enroll an actual Android device.
+2. Assign it to an actual employee.
+3. Place an actual eligible outgoing call.
+4. Verify actual call metadata.
+5. Verify recording capability.
+6. Verify both-side audio if supported.
+7. Save actual audio locally.
+8. Disconnect network.
+9. Confirm local persistence.
+10. Restore network.
+11. Confirm upload.
+12. Verify checksum.
+13. Open admin dashboard.
+14. Search for the actual call.
+15. Play the actual uploaded recording.
+16. Verify audit log creation.
+
+Use test fixtures only in isolated automated test environments. Never display fixtures as production records.
+
+# 12. ERROR HANDLING AND OBSERVABILITY
+
+Implement:
+- Structured logging.
+- Request correlation IDs.
+- Recording failure diagnostics.
+- Upload failure diagnostics.
+- Device heartbeat monitoring.
+- API error tracking.
+- Storage error tracking.
+- Database health checks.
+
+Never log actual call audio, passwords, access tokens, or unnecessary sensitive phone-number data.
+
+Every failure must have an understandable status and diagnostic reason.
+
+# 13. DEVELOPMENT EXECUTION STRATEGY
+
+Do not attempt to implement the entire system in one unverified code-generation step.
+
+Execute in the following order.
+
+PHASE 1: REPOSITORY INSPECTION AND TECHNICAL FEASIBILITY
+
+- Inspect available repositories and tools.
+- Identify selected phone model.
+- Identify Android API level.
+- Investigate OEM recording support.
+- Produce device compatibility report.
+- Implement recording proof-of-concept.
+- Test both incoming and outgoing cellular calls.
+- Verify both audio channels.
+
+Deliverable: Technical Feasibility Report and working device POC.
+
+PHASE 2: DATABASE AND BACKEND FOUNDATION
+
+- Create Spring Boot project.
+- Configure MySQL.
+- Create migrations.
+- Implement authentication.
+- Implement device registration.
+- Implement employee management.
+- Implement call APIs.
+- Implement recording APIs.
+- Integrate Azure Blob Storage.
+- Add authorization and audit logging.
+
+Deliverable: Working backend and Swagger documentation.
+
+PHASE 3: ANDROID APPLICATION
+
+- Create Kotlin application.
+- Implement enrollment.
+- Implement call event detection.
+- Integrate verified recording mechanism.
+- Implement Room database.
+- Implement encrypted audio storage.
+- Implement synchronization.
+- Implement device heartbeat.
+- Implement configuration management.
+
+Deliverable: Installable Android APK and tested workflows.
+
+PHASE 4: ADMIN DASHBOARD
+
+- Build React application.
+- Implement login.
+- Implement dashboard.
+- Implement employee management.
+- Implement device management.
+- Implement call history.
+- Implement recording library.
+- Implement secure playback.
+- Implement reports.
+- Implement audit logs.
+
+Deliverable: Fully integrated web application.
+
+PHASE 5: END-TO-END INTEGRATION
+
+- Connect actual devices.
+- Validate actual APIs.
+- Validate actual recordings.
+- Verify uploads.
+- Verify playback.
+- Test offline recovery.
+- Test authorization.
+- Test device lifecycle.
+
+Deliverable: End-to-end verified application.
+
+PHASE 6: PRODUCTION DEPLOYMENT
+
+- Configure production server.
+- Deploy backend.
+- Configure database.
+- Configure blob storage.
+- Deploy admin dashboard.
+- Configure SSL.
+- Configure backups.
+- Configure monitoring.
+- Sign Android application.
+- Prepare private distribution.
+- Prepare deployment documentation.
+
+Deliverable: Production-ready deployment.
+
+# 14. ACCEPTANCE CRITERIA
+
+The project is not complete until all applicable criteria pass.
+
+[ ] Android device can enroll successfully.
+
+[ ] Device is associated with the correct employee.
+
+[ ] Actual incoming call events are detected.
+
+[ ] Actual outgoing call events are detected.
+
+[ ] Call metadata persists locally.
+
+[ ] Supported incoming calls can be recorded automatically.
+
+[ ] Supported outgoing calls can be recorded automatically.
+
+[ ] Both local and remote audio are verified.
+
+[ ] Recording files are encrypted locally.
+
+[ ] Recording metadata references the correct audio file.
+
+[ ] Application survives restart.
+
+[ ] Offline recordings remain safely stored.
+
+[ ] Upload resumes after network restoration.
+
+[ ] Uploaded files pass checksum verification.
+
+[ ] Backend persists actual device and call data.
+
+[ ] Admin dashboard shows actual database records.
+
+[ ] Authorized admin can play actual uploaded audio.
+
+[ ] Unauthorized users cannot access recordings.
+
+[ ] Playback and downloads create audit records.
+
+[ ] Retention and deletion policies work.
+
+[ ] No dummy data appears in production.
+
+[ ] No unresolved critical security issues.
+
+Any unsupported recording capability must remain explicitly marked BLOCKED, not marked as completed.
+
+# 15. FINAL DELIVERABLES
+
+Provide:
+
+1. Complete Android Studio project.
+2. Installable signed Android APK.
+3. Complete Spring Boot backend source.
+4. Complete React admin source.
+5. MySQL schema and migrations.
+6. Swagger/OpenAPI documentation.
+7. Azure Blob Storage integration.
+8. Environment configuration template.
+9. Deployment scripts and documentation.
+10. Test reports.
+11. Device compatibility report.
+12. Security and privacy documentation.
+13. Production deployment guide.
+14. Known limitations and unresolved blockers.
+
+# 16. AGENT WORKING INSTRUCTIONS
+
+Start by inspecting the repository and reporting the current environment.
+
+Then produce:
+- Current repository assessment.
+- Proposed implementation plan.
+- Identified dependencies.
+- Recording feasibility assessment.
+- Technical blockers.
+
+After that, begin implementation phase by phase.
+
+Do not stop after producing the plan.
+
+Implement actual functionality, run builds, execute tests, fix errors, and report verified results.
+
+For every completed feature, report:
+- Files created or modified.
+- Functionality implemented.
+- API or database changes.
+- Tests executed.
+- Test results.
+- Remaining limitations.
+
+If credentials, physical devices, OEM SDKs, certificates, or external services are unavailable, clearly identify the exact requirement and continue implementing all independent components.
+
+Do not claim successful integration without actually verifying it.
+
+**FINAL OBJECTIVE:**
+
+Deliver a real, secure, centrally managed Android company call recording platform with local encrypted storage, automatic synchronization, Spring Boot backend, MySQL database, Azure Blob Storage, and a React-based administrative dashboard.
+
+Quality, security, real functionality, and verified compatibility take priority over development speed.

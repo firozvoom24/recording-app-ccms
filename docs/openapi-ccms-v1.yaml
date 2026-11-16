@@ -1,0 +1,91 @@
+openapi: 3.0.3
+info:
+  title: Company Call Management System (CCMS) API
+  version: 1.0.0
+  description: REST API contract consumed by the CCMS Android Agent and Web Admin Dashboard.
+paths:
+  /api/v1/auth/login:
+    post:
+      summary: Authenticate admin, manager, or employee user
+      responses:
+        '200': { description: JWT access and refresh tokens issued }
+  /api/v1/auth/refresh:
+    post:
+      summary: Rotate access token using a valid refresh token
+      responses:
+        '200': { description: New access token issued }
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke active refresh token
+      responses:
+        '204': { description: Logged out }
+  /api/v1/devices/enroll:
+    post:
+      summary: Single-use token device enrollment
+      responses:
+        '200': { description: Device enrolled and device-scoped JWT credentials issued }
+        '401': { description: Invalid or expired enrollment token }
+  /api/v1/devices/heartbeat:
+    post:
+      summary: Report real device health telemetry and pending upload count
+      responses:
+        '200': { description: Heartbeat recorded }
+  /api/v1/devices/config:
+    get:
+      summary: Retrieve authorized synchronization, retention, and recording eligibility policy
+      responses:
+        '200': { description: Device configuration returned }
+  /api/v1/calls:
+    post:
+      summary: Persist observed cellular call metadata
+      responses:
+        '201': { description: Call persisted }
+    get:
+      summary: Paginated call history with role-based filtering
+      responses:
+        '200': { description: Call list returned }
+  /api/v1/recordings/initiate:
+    post:
+      summary: Register recording record or explicit capability failure/blocker
+      responses:
+        '201': { description: Recording metadata initiated }
+  /api/v1/recordings/{id}/upload-authorize:
+    post:
+      summary: Issue short-lived Azure Blob Storage SAS upload URL
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: SAS upload URL issued }
+  /api/v1/recordings/{id}/complete:
+    post:
+      summary: Verify blob existence and SHA-256 checksum after upload
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Upload and checksum verified }
+  /api/v1/recordings/{id}/play:
+    get:
+      summary: Authorized recording playback stream with audit logging
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Authorized audio stream }
+  /api/v1/admin/dashboard:
+    get:
+      summary: Aggregate real persisted metrics from MySQL
+      responses:
+        '200': { description: Dashboard summary }
+  /api/v1/audit-logs:
+    get:
+      summary: Query compliance and recording access audit trail
+      responses:
+        '200': { description: Audit log page }

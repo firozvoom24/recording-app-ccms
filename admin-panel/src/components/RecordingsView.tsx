@@ -1,0 +1,564 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Download,
+  Filter,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { apiClient, ApiError } from '../api/client';
+import type { DeviceRecord, RecordingFilter, RecordingSummary, UserSummary } from '../types';
+
+interface Props {
+  isAdmin: boolean;
+  isManagerOnly: boolean;
+}
+
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function statusBadgeClass(status: string): string {
+  switch (status) {
+    case 'VERIFIED':
+    case 'COMPLETED':
+      return 'badge badge-green';
+    case 'UPLOAD_PENDING':
+    case 'UPLOADING':
+    case 'PENDING':
+      return 'badge badge-amber';
+    case 'FAILED':
+    case 'INTERRUPTED':
+    case 'NOT_AVAILABLE':
+      return 'badge badge-rose';
+    default:
+      return 'badge badge-cyan';
+  }
+}
+
+export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
+  const [users, setUsers] = useState<UserSummary[]>([]);
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [recordings, setRecordings] = useState<RecordingSummary[]>([]);
+  const [totalElements, setTotalElements] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filters
+  const [selectedUserEmployeeId, setSelectedUserEmployeeId] = useState('');
+  const [selectedDeviceUuid, setSelectedDeviceUuid] = useState('');
+  const [direction, setDirection] = useState('');
+  const [status, setStatus] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [page, setPage] = useState(0);
+
+  // Audio player state
+  const [activeRec, setActiveRec] = useState<RecordingSummary | null>(null);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const previousUrlRef = useRef<string | null>(null);
+
+  const cleanupAudioUrl = useCallback(() => {
+    if (previousUrlRef.current) {
+      URL.revokeObjectURL(previousUrlRef.current);
+      previousUrlRef.current = null;
+    }
+    setAudioUrl(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previousUrlRef.current) {
+        URL.revokeObjectURL(previousUrlRef.current);
+      }
+    };
+  }, []);
+
+  const loadDirectory = useCallback(async () => {
+    try {
+      const [userList, devPage] = await Promise.all([
+        apiClient.listUsers(),
+        apiClient.listDevices(100),
+      ]);
+      setUsers(userList);
+      setDevices(devPage.content);
+    } catch {
+      // Directory enrichment is best-effort if restricted
+    }
+  }, []);
+
+  const loadRecordings = useCallback(
+    async (targetPage = page) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const filter: RecordingFilter = {
+          page: targetPage,
+          size: 20,
+        };
+        if (selectedUserEmployeeId) filter.employeeId = selectedUserEmployeeId;
+        if (selectedDeviceUuid) filter.deviceUuid = selectedDeviceUuid;
+        if (direction) filter.direction = direction;
+        if (status) filter.status = status;
+        if (phoneNumber.trim()) filter.phoneNumber = phoneNumber.trim();
+        if (fromDate) filter.fromUtc = new Date(`${fromDate}T00:00:00Z`).getTime();
+        if (toDate) filter.toUtc = new Date(`${toDate}T23:59:59Z`).getTime();
+
+        const res = await apiClient.listRecordings(filter);
+        setRecordings(res.content);
+        setTotalElements(res.totalElements);
+        setTotalPages(res.totalPages);
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Failed to load recordings');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [selectedUserEmployeeId, selectedDeviceUuid, direction, status, phoneNumber, fromDate, toDate, page]
+  );
+
+  useEffect(() => {
+    void loadDirectory();
+  }, [loadDirectory]);
+
+  useEffect(() => {
+    void loadRecordings(page);
+  }, [loadRecordings, page]);
+
+  const userFilterOptions = useMemo(() => {
+    return users
+      .filter((u) => u.employee_id)
+      .map((u) => ({
+        employeeId: u.employee_id!,
+        label: `${u.full_name} (${u.employee_code || u.email})`,
+      }));
+  }, [users]);
+
+  const handlePlay = async (rec: RecordingSummary) => {
+    cleanupAudioUrl();
+    setActiveRec(rec);
+    setAudioError(null);
+    setAudioLoading(true);
+    try {
+      const blob = await apiClient.fetchRecordingAudioBlob(rec.recording_uuid);
+      const url = URL.createObjectURL(blob);
+      previousUrlRef.current = url;
+      setAudioUrl(url);
+    } catch (err) {
+      setAudioError(err instanceof ApiError ? err.message : 'Failed to stream recording');
+    } finally {
+      setAudioLoading(false);
+    }
+  };
+
+  const handleDelete = async (rec: RecordingSummary) => {
+    if (!window.confirm(`Delete recording ${rec.recording_uuid}? This removes the stored audio blob.`)) {
+      return;
+    }
+    try {
+      await apiClient.deleteRecording(rec.recording_uuid);
+      if (activeRec?.recording_uuid === rec.recording_uuid) {
+        cleanupAudioUrl();
+        setActiveRec(null);
+      }
+      await loadRecordings(page);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Delete failed');
+    }
+  };
+
+  const resetFilters = () => {
+    setSelectedUserEmployeeId('');
+    setSelectedDeviceUuid('');
+    setDirection('');
+    setStatus('');
+    setPhoneNumber('');
+    setFromDate('');
+    setToDate('');
+    setPage(0);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div className="card-header" style={{ marginBottom: 0 }}>
+        <div>
+          <h2 className="card-title" style={{ fontSize: 18 }}>
+            Call Recordings & Playback
+          </h2>
+          <div className="muted">
+            {isManagerOnly
+              ? 'Manager scope active: showing recordings for you and your assigned team members.'
+              : 'Filter by user, device, direction, phone number, verification status, or date range.'}
+          </div>
+        </div>
+        <button className="btn" onClick={() => void loadRecordings(page)} disabled={loading}>
+          <RefreshCw size={14} />
+          Refresh
+        </button>
+      </div>
+
+      {/* Filters */}
+      <div className="card">
+        <div className="card-header" style={{ marginBottom: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14 }}>
+            <Filter size={15} color="var(--accent)" />
+            Recording Filters
+          </div>
+          <button className="btn btn-sm" onClick={resetFilters}>
+            <RotateCcw size={13} />
+            Reset
+          </button>
+        </div>
+
+        <div className="filter-bar">
+          <div className="field">
+            <label htmlFor="rec-user">User / Employee</label>
+            <select
+              id="rec-user"
+              className="select"
+              value={selectedUserEmployeeId}
+              onChange={(e) => {
+                setSelectedUserEmployeeId(e.target.value);
+                setPage(0);
+              }}
+            >
+              <option value="">All Visible Users</option>
+              {userFilterOptions.map((opt) => (
+                <option key={opt.employeeId} value={opt.employeeId}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="rec-device">Device</label>
+            <select
+              id="rec-device"
+              className="select"
+              value={selectedDeviceUuid}
+              onChange={(e) => {
+                setSelectedDeviceUuid(e.target.value);
+                setPage(0);
+              }}
+            >
+              <option value="">All Devices</option>
+              {devices.map((d) => (
+                <option key={d.deviceUuid} value={d.deviceUuid}>
+                  {d.deviceCode} ({d.manufacturer} {d.model})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="rec-direction">Direction</label>
+            <select
+              id="rec-direction"
+              className="select"
+              value={direction}
+              onChange={(e) => {
+                setDirection(e.target.value);
+                setPage(0);
+              }}
+            >
+              <option value="">All</option>
+              <option value="INCOMING">INCOMING</option>
+              <option value="OUTGOING">OUTGOING</option>
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="rec-status">Status</label>
+            <select
+              id="rec-status"
+              className="select"
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                setPage(0);
+              }}
+            >
+              <option value="">All Statuses</option>
+              <option value="VERIFIED">VERIFIED</option>
+              <option value="UPLOAD_PENDING">UPLOAD_PENDING</option>
+              <option value="UPLOADING">UPLOADING</option>
+              <option value="FAILED">FAILED</option>
+              <option value="NOT_AVAILABLE">NOT_AVAILABLE</option>
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="rec-phone">Phone Number</label>
+            <input
+              id="rec-phone"
+              className="input"
+              placeholder="Search digits..."
+              value={phoneNumber}
+              onChange={(e) => {
+                setPhoneNumber(e.target.value);
+                setPage(0);
+              }}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="rec-from">From Date (UTC)</label>
+            <input
+              id="rec-from"
+              type="date"
+              className="input"
+              value={fromDate}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setPage(0);
+              }}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="rec-to">To Date (UTC)</label>
+            <input
+              id="rec-to"
+              type="date"
+              className="input"
+              value={toDate}
+              onChange={(e) => {
+                setToDate(e.target.value);
+                setPage(0);
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Audio Player Bar */}
+      {activeRec && (
+        <div className="card player-card">
+          <div className="player-top">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <Volume2 size={20} color="var(--accent)" />
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 14 }}>
+                  {activeRec.employee_name || 'Unassigned Device'} ·{' '}
+                  <span className="mono">
+                    {activeRec.caller_number || 'Unknown'} → {activeRec.receiver_number || activeRec.phone_number || 'Unknown'}
+                  </span>
+                </div>
+                <div className="muted">
+                  {activeRec.direction || 'CALL'} · {formatDuration(activeRec.duration_ms)} ·{' '}
+                  {activeRec.mime_type} · Source: {activeRec.audio_source_used} ·{' '}
+                  {activeRec.encryption_algorithm}
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {audioUrl && (
+                <a
+                  className="btn btn-sm"
+                  href={audioUrl}
+                  download={`recording-${activeRec.recording_uuid}`}
+                >
+                  <Download size={13} />
+                  Download
+                </a>
+              )}
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  cleanupAudioUrl();
+                  setActiveRec(null);
+                }}
+              >
+                <X size={13} />
+                Close
+              </button>
+            </div>
+          </div>
+
+          {audioLoading && <div className="muted">Streaming encrypted audio payload from backend...</div>}
+          {audioError && <div className="alert alert-error">{audioError}</div>}
+          {audioUrl && <audio controls autoPlay src={audioUrl} />}
+          {activeRec.sha256_checksum && (
+            <div className="mono muted">SHA-256: {activeRec.sha256_checksum}</div>
+          )}
+        </div>
+      )}
+
+      {error && <div className="alert alert-error">{error}</div>}
+
+      {/* Recordings Table */}
+      <div className="card" style={{ padding: 0 }}>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>User / Employee</th>
+                <th>Call Details</th>
+                <th>Device</th>
+                <th>Duration / Size</th>
+                <th>Capability & Source</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {!loading && recordings.length === 0 ? (
+                <tr>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: 36 }} className="muted">
+                    No call recordings matched your filters.
+                  </td>
+                </tr>
+              ) : (
+                recordings.map((rec) => (
+                  <tr key={rec.recording_uuid}>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>
+                        {rec.employee_name || 'Unassigned'}
+                      </div>
+                      <div className="muted">
+                        {rec.employee_code || '—'}
+                        {rec.department ? ` · ${rec.department}` : ''}
+                      </div>
+                    </td>
+                    <td>
+                      <div style={{ fontSize: 12 }}>
+                        <span className="muted">Caller: </span>
+                        <span className="mono">
+                          {rec.caller_number || (rec.direction === 'INCOMING' ? rec.phone_number : null) || 'Private / Unknown'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12 }}>
+                        <span className="muted">Receiver: </span>
+                        <span className="mono">
+                          {rec.receiver_number || (rec.direction === 'OUTGOING' ? rec.phone_number : null) || 'Private / Unknown'}
+                        </span>
+                      </div>
+                      <div className="muted">
+                        {rec.direction || '—'} ·{' '}
+                        {rec.call_start_utc
+                          ? new Date(rec.call_start_utc).toLocaleString()
+                          : rec.created_at
+                            ? new Date(rec.created_at).toLocaleString()
+                            : '—'}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="mono">{rec.device_code || rec.device_uuid.slice(0, 8)}</div>
+                    </td>
+                    <td>
+                      <div>{formatDuration(rec.duration_ms)}</div>
+                      <div className="muted">{formatBytes(rec.file_size_bytes)}</div>
+                    </td>
+                    <td>
+                      <div style={{ fontSize: 12 }}>{rec.capability_state}</div>
+                      <div className="muted">{rec.audio_source_used}</div>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <span className={statusBadgeClass(rec.status)}>{rec.status}</span>
+                        {rec.legal_hold && (
+                          <span className="badge badge-violet">
+                            <ShieldAlert size={11} />
+                            LEGAL HOLD
+                          </span>
+                        )}
+                      </div>
+                      {rec.failure_reason && (
+                        <div className="muted" style={{ maxWidth: 220, marginTop: 4 }}>
+                          {rec.failure_reason}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          className="btn btn-primary btn-sm"
+                          disabled={!rec.has_audio_blob}
+                          title={
+                            rec.has_audio_blob
+                              ? 'Stream & listen to recording'
+                              : 'No audio blob uploaded'
+                          }
+                          onClick={() => void handlePlay(rec)}
+                        >
+                          <Play size={13} />
+                          Listen
+                        </button>
+                        {isAdmin && (
+                          <button
+                            className="btn btn-danger btn-sm"
+                            disabled={rec.legal_hold}
+                            title={
+                              rec.legal_hold
+                                ? 'Cannot delete while Legal Hold is active'
+                                : 'Delete recording'
+                            }
+                            onClick={() => void handleDelete(rec)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            padding: '12px 16px',
+            borderTop: '1px solid var(--border)',
+          }}
+        >
+          <div className="muted">
+            Showing {recordings.length} of {totalElements} recordings
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <button
+              className="btn btn-sm"
+              disabled={page <= 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+            >
+              Previous
+            </button>
+            <span className="muted">
+              Page {totalPages === 0 ? 0 : page + 1} / {totalPages}
+            </span>
+            <button
+              className="btn btn-sm"
+              disabled={page + 1 >= totalPages}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

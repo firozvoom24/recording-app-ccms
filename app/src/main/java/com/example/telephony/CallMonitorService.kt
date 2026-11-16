@@ -1,0 +1,172 @@
+package com.example.telephony
+
+import android.Manifest
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+import androidx.annotation.RequiresApi
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.example.CcmsApplication
+import com.example.MainActivity
+import com.example.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+class CallMonitorService : Service() {
+
+    private var telephonyManager: TelephonyManager? = null
+    private var telephonyCallback: Any? = null
+    @Suppress("DEPRECATION")
+    private var legacyListener: PhoneStateListener? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopMonitoring()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val notification = buildDisclosureNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hasMicPermission = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            val primaryType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPermission) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, primaryType)
+            } catch (_: SecurityException) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } catch (_: Exception) {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        registerTelephonyObserver()
+        _isRunning.value = true
+        return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopMonitoring()
+        stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        stopMonitoring()
+        super.onDestroy()
+    }
+
+    private fun registerTelephonyObserver() {
+        val hasPhoneState = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_PHONE_STATE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPhoneState) return
+
+        val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+        telephonyManager = tm
+        val coordinator = (applicationContext as CcmsApplication).container.callEventCoordinator
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (telephonyCallback == null) {
+                val cb = Api31CallStateCallback(coordinator)
+                telephonyCallback = cb
+                tm.registerTelephonyCallback(mainExecutor, cb)
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            if (legacyListener == null) {
+                val listener = object : PhoneStateListener() {
+                    @Deprecated("Deprecated in Java")
+                    override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                        when (state) {
+                            TelephonyManager.CALL_STATE_RINGING -> coordinator.onTelephonyRinging(phoneNumber)
+                            TelephonyManager.CALL_STATE_OFFHOOK -> coordinator.onTelephonyOffHook(phoneNumber)
+                            TelephonyManager.CALL_STATE_IDLE -> coordinator.onTelephonyIdle()
+                        }
+                    }
+                }
+                legacyListener = listener
+                tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+        }
+    }
+
+    private fun stopMonitoring() {
+        val tm = telephonyManager
+        if (tm != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (telephonyCallback as? TelephonyCallback)?.let { tm.unregisterTelephonyCallback(it) }
+                telephonyCallback = null
+            } else {
+                @Suppress("DEPRECATION")
+                legacyListener?.let { tm.listen(it, PhoneStateListener.LISTEN_NONE) }
+                legacyListener = null
+            }
+        }
+        _isRunning.value = false
+    }
+
+    private fun buildDisclosureNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java)
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CcmsApplication.CHANNEL_MONITORING)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle("CCMS Compliance Monitoring Active")
+            .setContentText("Enterprise call metadata & encrypted sync engine standing by")
+            .setOngoing(true)
+            .setContentIntent(pendingIntent)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private class Api31CallStateCallback(
+        private val coordinator: CallEventCoordinator,
+    ) : TelephonyCallback(), TelephonyCallback.CallStateListener {
+        override fun onCallStateChanged(state: Int) {
+            when (state) {
+                TelephonyManager.CALL_STATE_RINGING -> coordinator.onTelephonyRinging(null)
+                TelephonyManager.CALL_STATE_OFFHOOK -> coordinator.onTelephonyOffHook(null)
+                TelephonyManager.CALL_STATE_IDLE -> coordinator.onTelephonyIdle()
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.example.action.STOP_CALL_MONITOR"
+        private const val NOTIFICATION_ID = 4102
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    }
+}

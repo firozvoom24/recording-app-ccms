@@ -1,0 +1,13 @@
+package com.ccms.storage;
+
+import java.io.InputStream;
+
+public interface BlobStorageService {
+    record SasUploadTicket(String uploadUrl, String blobPath, long expiresAtUtc) {}
+    record BlobVerificationResult(boolean exists, long sizeBytes, String actualSha256Hex) {}
+
+    SasUploadTicket generateWriteOnlyUploadSas(String deviceUuid, String recordingUuid);
+    BlobVerificationResult verifyBlobAndComputeSha256(String blobPath);
+    InputStream openBlobStream(String blobPath);
+    void deleteBlob(String blobPath);
+}

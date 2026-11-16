@@ -1,0 +1,378 @@
+package com.ccms;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Import(TestBlobStorageConfig.class)
+class CcmsBackendIntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private TestBlobStorageConfig.InMemoryTestBlobStorage testBlobStorage;
+
+    @Test
+    void fullEndToEndEnrollmentCallRecordingSyncRbacAndLockout() throws Exception {
+        // 1. Login as bootstrapped SUPER_ADMIN
+        MvcResult loginRes = mockMvc.perform(post("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "email", "superadmin@test.ccms.local",
+                    "password", "TestAdminPassword#2026"
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.access_token").isNotEmpty())
+            .andExpect(jsonPath("$.refresh_token").isNotEmpty())
+            .andReturn();
+
+        JsonNode loginJson = objectMapper.readTree(loginRes.getResponse().getContentAsString());
+        String adminAccess = loginJson.get("access_token").asText();
+        String adminRefresh = loginJson.get("refresh_token").asText();
+
+        // 2. Refresh token rotation invalidates old refresh token
+        MvcResult refreshRes = mockMvc.perform(post("/api/v1/auth/refresh")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("refresh_token", adminRefresh))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.access_token").isNotEmpty())
+            .andReturn();
+        adminAccess = objectMapper.readTree(refreshRes.getResponse().getContentAsString())
+            .get("access_token").asText();
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("refresh_token", adminRefresh))))
+            .andExpect(status().isUnauthorized());
+
+        // 3. Create an employee
+        MvcResult empRes = mockMvc.perform(post("/api/v1/employees")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "employee_code", "EMP-001",
+                    "full_name", "Alex Rivera",
+                    "department", "Support"
+                ))))
+            .andExpect(status().isCreated())
+            .andReturn();
+        String employeeId = objectMapper.readTree(empRes.getResponse().getContentAsString())
+            .get("id").asText();
+
+        // 4. Issue single-use enrollment token for Android device
+        MvcResult tokenRes = mockMvc.perform(post("/api/v1/devices/enrollment-tokens")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "device_code", "DEV-ALPHA-01",
+                    "assigned_employee_id", employeeId,
+                    "expires_in_minutes", 30
+                ))))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.enrollment_token").isNotEmpty())
+            .andReturn();
+        String oneTimeToken = objectMapper.readTree(tokenRes.getResponse().getContentAsString())
+            .get("enrollment_token").asText();
+
+        // 5. Enroll Android device using one-time token + explicit consent
+        String deviceUuid = UUID.randomUUID().toString();
+        Map<String, Object> enrollBody = Map.of(
+            "enrollment_token", oneTimeToken,
+            "device_uuid", deviceUuid,
+            "device_code", "DEV-ALPHA-01",
+            "manufacturer", "Google",
+            "model", "Pixel 8",
+            "android_version", "15",
+            "api_level", 35,
+            "app_version", "1.0.0",
+            "consent_accepted", true,
+            "consent_policy_version", "2026.1"
+        );
+        MvcResult enrollRes = mockMvc.perform(post("/api/v1/devices/enroll")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(enrollBody)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.access_token").isNotEmpty())
+            .andExpect(jsonPath("$.assigned_employee_name").value("Alex Rivera"))
+            .andReturn();
+        String deviceJwt = objectMapper.readTree(enrollRes.getResponse().getContentAsString())
+            .get("access_token").asText();
+
+        // Single-use token replay must fail
+        mockMvc.perform(post("/api/v1/devices/enroll")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(enrollBody)))
+            .andExpect(status().isUnauthorized());
+
+        // 6. RBAC enforcement: DEVICE token cannot access admin endpoints
+        mockMvc.perform(get("/api/v1/admin/dashboard")
+                .header("Authorization", "Bearer " + deviceJwt))
+            .andExpect(status().isForbidden());
+
+        // 7. Device sends heartbeat and fetches config
+        mockMvc.perform(post("/api/v1/devices/heartbeat")
+                .header("Authorization", "Bearer " + deviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "device_uuid", deviceUuid,
+                    "battery_level", 88,
+                    "network_type", "WIFI",
+                    "available_storage_bytes", 12_000_000_000L,
+                    "app_version", "1.0.0",
+                    "android_version", "15",
+                    "recording_capability", "UNAVAILABLE_RESTRICTED_OS",
+                    "pending_upload_count", 0,
+                    "timestamp_utc", System.currentTimeMillis()
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("OK"));
+
+        mockMvc.perform(get("/api/v1/devices/config")
+                .header("Authorization", "Bearer " + deviceJwt))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.sync_interval_minutes").value(15));
+
+        // 8. Device posts call + initiates recording + authorizes upload + verifies SHA-256
+        String callUuid = UUID.randomUUID().toString();
+        String recUuid = UUID.randomUUID().toString();
+        long now = System.currentTimeMillis();
+
+        mockMvc.perform(post("/api/v1/calls")
+                .header("Authorization", "Bearer " + deviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                    Map.entry("call_uuid", callUuid),
+                    Map.entry("device_uuid", deviceUuid),
+                    Map.entry("phone_number", "+15550109988"),
+                    Map.entry("caller_number", "+15550109988"),
+                    Map.entry("receiver_number", "+15550100001"),
+                    Map.entry("direction", "INCOMING"),
+                    Map.entry("call_state", "COMPLETED"),
+                    Map.entry("call_start_utc", now - 60_000),
+                    Map.entry("call_answer_utc", now - 55_000),
+                    Map.entry("call_end_utc", now),
+                    Map.entry("ring_duration_ms", 5_000),
+                    Map.entry("connected_duration_ms", 55_000),
+                    Map.entry("recording_status", "UPLOAD_PENDING"),
+                    Map.entry("recording_uuid", recUuid)
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("PERSISTED"));
+
+        byte[] payload = "encrypted-audio-ciphertext-bytes-12345".getBytes(StandardCharsets.UTF_8);
+        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
+
+        mockMvc.perform(post("/api/v1/recordings/initiate")
+                .header("Authorization", "Bearer " + deviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                    Map.entry("recording_uuid", recUuid),
+                    Map.entry("call_uuid", callUuid),
+                    Map.entry("device_uuid", deviceUuid),
+                    Map.entry("mime_type", "audio/mp4"),
+                    Map.entry("audio_source_used", "SYSTEM_PRIVILEGED"),
+                    Map.entry("capability_state", "SUPPORTED_PRIVILEGED"),
+                    Map.entry("duration_ms", 55_000),
+                    Map.entry("file_size_bytes", payload.length),
+                    Map.entry("sha256_checksum", sha256),
+                    Map.entry("encryption_algorithm", "AES/GCM/NoPadding"),
+                    Map.entry("status", "UPLOAD_PENDING")
+                ))))
+            .andExpect(status().isOk());
+
+        MvcResult authUpRes = mockMvc.perform(post("/api/v1/recordings/" + recUuid + "/upload-authorize")
+                .header("Authorization", "Bearer " + deviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "file_size_bytes", payload.length,
+                    "sha256_checksum", sha256,
+                    "content_type", "application/octet-stream"
+                ))))
+            .andExpect(status().isOk())
+            .andReturn();
+        String blobPath = objectMapper.readTree(authUpRes.getResponse().getContentAsString())
+            .get("blob_path").asText();
+
+        testBlobStorage.putBlobBytes(blobPath, payload);
+
+        // Wrong checksum must fail verification
+        mockMvc.perform(post("/api/v1/recordings/" + recUuid + "/complete")
+                .header("Authorization", "Bearer " + deviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "sha256_checksum", "0000000000000000000000000000000000000000000000000000000000000000",
+                    "file_size_bytes", payload.length,
+                    "blob_path", blobPath
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.checksum_verified").value(false))
+            .andExpect(jsonPath("$.status").value("FAILED"));
+
+        // Matching checksum verifies and updates status
+        mockMvc.perform(post("/api/v1/recordings/" + recUuid + "/complete")
+                .header("Authorization", "Bearer " + deviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "sha256_checksum", sha256,
+                    "file_size_bytes", payload.length,
+                    "blob_path", blobPath
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.checksum_verified").value(true))
+            .andExpect(jsonPath("$.status").value("VERIFIED"));
+
+        // 9. Admin streams recording playback & sees real SQL dashboard counts + audit logs
+        MvcResult playRes = mockMvc.perform(get("/api/v1/recordings/" + recUuid + "/play")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertThat(playRes.getResponse().getContentAsByteArray()).isEqualTo(payload);
+
+        mockMvc.perform(get("/api/v1/admin/dashboard")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.total_devices").value(1))
+            .andExpect(jsonPath("$.active_devices").value(1))
+            .andExpect(jsonPath("$.total_calls").value(1))
+            .andExpect(jsonPath("$.successful_recordings").value(1));
+
+        mockMvc.perform(get("/api/v1/audit-logs")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.totalElements").isNumber());
+
+        // 10. Verify filtered recording listing returns enriched employee/call details
+        mockMvc.perform(get("/api/v1/recordings")
+                .param("employeeId", employeeId)
+                .param("direction", "INCOMING")
+                .param("status", "VERIFIED")
+                .param("phoneNumber", "0100001")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.content[0].employee_name").value("Alex Rivera"))
+            .andExpect(jsonPath("$.content[0].phone_number").value("+15550109988"))
+            .andExpect(jsonPath("$.content[0].caller_number").value("+15550109988"))
+            .andExpect(jsonPath("$.content[0].receiver_number").value("+15550100001"))
+            .andExpect(jsonPath("$.content[0].has_audio_blob").value(true));
+
+        // 11. Create ADMIN and MANAGER users with full employee details
+        MvcResult mgrRes = mockMvc.perform(post("/api/v1/users")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "email", "manager@test.ccms.local",
+                    "password", "ManagerPass#2026",
+                    "full_name", "Dana Manager",
+                    "roles", java.util.List.of("MANAGER"),
+                    "employee_code", "EMP-MGR-01",
+                    "department", "Support",
+                    "phone_extension", "101"
+                ))))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.employee_code").value("EMP-MGR-01"))
+            .andReturn();
+        String managerEmpId = objectMapper.readTree(mgrRes.getResponse().getContentAsString())
+            .get("employee_id").asText();
+
+        // Assign Alex Rivera (employeeId) under Dana Manager so manager scoping includes Alex
+        mockMvc.perform(put("/api/v1/employees/" + employeeId)
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "employee_code", "EMP-001",
+                    "full_name", "Alex Rivera",
+                    "department", "Support",
+                    "manager_id", managerEmpId
+                ))))
+            .andExpect(status().isOk());
+
+        // Login as MANAGER and verify team recording visibility + playback + denied admin user creation
+        MvcResult mgrLogin = mockMvc.perform(post("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "email", "manager@test.ccms.local",
+                    "password", "ManagerPass#2026"
+                ))))
+            .andExpect(status().isOk())
+            .andReturn();
+        String mgrAccess = objectMapper.readTree(mgrLogin.getResponse().getContentAsString())
+            .get("access_token").asText();
+
+        mockMvc.perform(get("/api/v1/recordings")
+                .header("Authorization", "Bearer " + mgrAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.content[0].recording_uuid").value(recUuid));
+
+        mockMvc.perform(get("/api/v1/recordings/" + recUuid + "/play")
+                .header("Authorization", "Bearer " + mgrAccess))
+            .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/users")
+                .header("Authorization", "Bearer " + mgrAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "email", "blocked@test.ccms.local",
+                    "password", "Blocked#2026",
+                    "full_name", "Blocked"
+                ))))
+            .andExpect(status().isForbidden());
+
+        // 12. Create an EMPLOYEE user and verify lockout after 5 bad logins + RBAC denial
+        mockMvc.perform(post("/api/v1/users")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "email", "worker@test.ccms.local",
+                    "password", "WorkerPass#2026",
+                    "full_name", "Worker User",
+                    "roles", java.util.List.of("EMPLOYEE"),
+                    "employee_code", "EMP-WRK-01",
+                    "department", "Support"
+                ))))
+            .andExpect(status().isCreated());
+
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(post("/api/v1/auth/login")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper.writeValueAsString(Map.of(
+                        "email", "worker@test.ccms.local",
+                        "password", "WrongPassword!"
+                    ))))
+                .andExpect(status().isUnauthorized());
+        }
+
+        // 6th attempt must be rate-limited / locked (429)
+        mockMvc.perform(post("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "email", "worker@test.ccms.local",
+                    "password", "WorkerPass#2026"
+                ))))
+            .andExpect(status().isTooManyRequests());
+    }
+}

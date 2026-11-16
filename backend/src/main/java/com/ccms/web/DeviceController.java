@@ -1,0 +1,88 @@
+package com.ccms.web;
+
+import com.ccms.domain.DeviceEntity;
+import com.ccms.security.CcmsPrincipal;
+import com.ccms.service.DeviceService;
+import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.web.PageableDefault;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1/devices")
+public class DeviceController {
+    private final DeviceService deviceService;
+
+    public DeviceController(DeviceService deviceService) {
+        this.deviceService = deviceService;
+    }
+
+    @PostMapping("/enrollment-tokens")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public ApiDtos.CreateEnrollmentTokenResponse createEnrollmentToken(
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @Valid @RequestBody ApiDtos.CreateEnrollmentTokenRequest req
+    ) {
+        return deviceService.createEnrollmentToken(req, principal.id());
+    }
+
+    @PostMapping("/enroll")
+    public ApiDtos.EnrollDeviceResponse enroll(@Valid @RequestBody ApiDtos.EnrollDeviceRequest req) {
+        return deviceService.enroll(req);
+    }
+
+    @PostMapping("/heartbeat")
+    @PreAuthorize("hasRole('DEVICE')")
+    public ApiDtos.DeviceHeartbeatResponse heartbeat(
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @Valid @RequestBody ApiDtos.DeviceHeartbeatRequest req
+    ) {
+        return deviceService.recordHeartbeat(principal.id(), req);
+    }
+
+    @GetMapping("/config")
+    @PreAuthorize("hasRole('DEVICE')")
+    public ApiDtos.DeviceConfigDto getOwnConfig(@AuthenticationPrincipal CcmsPrincipal principal) {
+        return deviceService.getConfigForDevice(principal.id());
+    }
+
+    @PutMapping("/{id}/config")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public ApiDtos.DeviceConfigDto updateDeviceConfig(
+        @PathVariable("id") String deviceUuid,
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @Valid @RequestBody ApiDtos.DeviceConfigDto req
+    ) {
+        return deviceService.updateConfigForDevice(deviceUuid, req, principal.id());
+    }
+
+    @GetMapping
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN','MANAGER')")
+    public Page<DeviceEntity> listDevices(
+        @PageableDefault(size = 25, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable
+    ) {
+        return deviceService.listDevices(pageable);
+    }
+
+    @GetMapping("/{id}")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN','MANAGER')")
+    public DeviceEntity getDevice(@PathVariable("id") String deviceUuid) {
+        return deviceService.getDevice(deviceUuid);
+    }
+
+    @PatchMapping("/{id}/status")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public DeviceEntity updateStatus(
+        @PathVariable("id") String deviceUuid,
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @Valid @RequestBody ApiDtos.DeviceStatusPatchRequest req
+    ) {
+        return deviceService.updateDeviceStatus(deviceUuid, req.deviceStatus(), principal.id());
+    }
+}

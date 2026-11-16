@@ -1,0 +1,11 @@
+services:
+  admin-panel:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ccms-admin-panel
+    restart: unless-stopped
+    environment:
+      CCMS_API_URL: ${CCMS_API_URL:-https://ccms-api.company.com}
+    ports:
+      - "3000:80"

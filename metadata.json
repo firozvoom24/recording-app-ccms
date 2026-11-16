@@ -1,0 +1,6 @@
+{
+  "name": "CCMS Agent",
+  "description": "Enterprise company call management, encrypted local recording engine, and synchronized compliance agent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

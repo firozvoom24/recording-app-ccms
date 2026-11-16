@@ -1,0 +1,509 @@
+package com.ccms.service;
+
+import com.ccms.config.CcmsProperties;
+import com.ccms.domain.*;
+import com.ccms.repository.*;
+import com.ccms.security.CcmsPrincipal;
+import com.ccms.storage.BlobStorageService;
+import com.ccms.web.ApiDtos;
+import jakarta.persistence.criteria.Predicate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.InputStream;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class CallRecordingService {
+    private final CallRepository callRepository;
+    private final RecordingRepository recordingRepository;
+    private final RecordingUploadRepository uploadRepository;
+    private final DeviceRepository deviceRepository;
+    private final EmployeeRepository employeeRepository;
+    private final BlobStorageService blobStorageService;
+    private final AuditService auditService;
+    private final CcmsProperties properties;
+
+    public CallRecordingService(
+        CallRepository callRepository,
+        RecordingRepository recordingRepository,
+        RecordingUploadRepository uploadRepository,
+        DeviceRepository deviceRepository,
+        EmployeeRepository employeeRepository,
+        BlobStorageService blobStorageService,
+        AuditService auditService,
+        CcmsProperties properties
+    ) {
+        this.callRepository = callRepository;
+        this.recordingRepository = recordingRepository;
+        this.uploadRepository = uploadRepository;
+        this.deviceRepository = deviceRepository;
+        this.employeeRepository = employeeRepository;
+        this.blobStorageService = blobStorageService;
+        this.auditService = auditService;
+        this.properties = properties;
+    }
+
+    @Transactional
+    public ApiDtos.CreateCallResponse upsertCall(String authenticatedDeviceUuid, ApiDtos.CreateCallRequest req) {
+        if (!authenticatedDeviceUuid.equals(req.deviceUuid())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Device identity mismatch");
+        }
+        DeviceEntity device = deviceRepository.findByDeviceUuidAndDeletedAtIsNull(authenticatedDeviceUuid)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Device not found"));
+
+        String empNumber = null;
+        if (device.getAssignedEmployeeId() != null) {
+            empNumber = employeeRepository.findByIdAndDeletedAtIsNull(device.getAssignedEmployeeId())
+                .map(EmployeeEntity::getPhoneExtension)
+                .filter(s -> s != null && !s.isBlank())
+                .map(String::trim)
+                .orElse(null);
+        }
+        boolean isOutgoing = "OUTGOING".equalsIgnoreCase(req.direction());
+        String remoteNumber = firstNonBlank(
+            req.phoneNumber(),
+            isOutgoing ? req.receiverNumber() : req.callerNumber()
+        );
+        String callerNumber = firstNonBlank(
+            req.callerNumber(),
+            isOutgoing ? empNumber : remoteNumber
+        );
+        String receiverNumber = firstNonBlank(
+            req.receiverNumber(),
+            isOutgoing ? remoteNumber : empNumber
+        );
+
+        CallEntity call = callRepository.findById(req.callUuid()).orElseGet(CallEntity::new);
+        call.setCallUuid(req.callUuid());
+        call.setDeviceUuid(device.getDeviceUuid());
+        call.setEmployeeId(device.getAssignedEmployeeId());
+        call.setPhoneNumber(remoteNumber);
+        call.setCallerNumber(callerNumber);
+        call.setReceiverNumber(receiverNumber);
+        call.setDirection(req.direction());
+        call.setCallState(req.callState());
+        call.setCallStartUtc(req.callStartUtc());
+        call.setCallAnswerUtc(req.callAnswerUtc());
+        call.setCallEndUtc(req.callEndUtc());
+        call.setRingDurationMs(req.ringDurationMs());
+        call.setConnectedDurationMs(req.connectedDurationMs());
+        call.setSimSlotIndex(req.simSlotIndex());
+        call.setRecordingStatus(req.recordingStatus());
+        call.setRecordingUuid(req.recordingUuid());
+        call.setUpdatedAt(Instant.now());
+        callRepository.save(call);
+
+        return new ApiDtos.CreateCallResponse(call.getCallUuid(), "PERSISTED");
+    }
+
+    public Page<CallEntity> queryCalls(
+        CcmsPrincipal principal,
+        String employeeId,
+        String deviceUuid,
+        String direction,
+        String phoneNumber,
+        Long fromUtc,
+        Long toUtc,
+        Pageable pageable
+    ) {
+        List<String> scopedEmployeeIds = resolveAllowedEmployeeScope(principal);
+        Specification<CallEntity> spec = (root, query, cb) -> {
+            List<Predicate> preds = new ArrayList<>();
+            if (scopedEmployeeIds != null) {
+                if (scopedEmployeeIds.isEmpty()) return cb.disjunction();
+                preds.add(root.get("employeeId").in(scopedEmployeeIds));
+            }
+            if (employeeId != null && !employeeId.isBlank()) {
+                preds.add(cb.equal(root.get("employeeId"), employeeId.trim()));
+            }
+            if (deviceUuid != null && !deviceUuid.isBlank()) {
+                preds.add(cb.equal(root.get("deviceUuid"), deviceUuid.trim()));
+            }
+            if (direction != null && !direction.isBlank()) {
+                preds.add(cb.equal(root.get("direction"), direction.trim().toUpperCase()));
+            }
+            if (phoneNumber != null && !phoneNumber.isBlank()) {
+                String pattern = "%" + phoneNumber.trim() + "%";
+                preds.add(cb.or(
+                    cb.like(root.get("phoneNumber"), pattern),
+                    cb.like(root.get("callerNumber"), pattern),
+                    cb.like(root.get("receiverNumber"), pattern)
+                ));
+            }
+            if (fromUtc != null) {
+                preds.add(cb.greaterThanOrEqualTo(root.get("callStartUtc"), fromUtc));
+            }
+            if (toUtc != null) {
+                preds.add(cb.lessThanOrEqualTo(root.get("callStartUtc"), toUtc));
+            }
+            return cb.and(preds.toArray(new Predicate[0]));
+        };
+        return callRepository.findAll(spec, pageable);
+    }
+
+    public CallEntity getCall(String callUuid, CcmsPrincipal principal) {
+        CallEntity call = callRepository.findById(callUuid)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Call not found"));
+        enforceCallAccess(call, principal);
+        return call;
+    }
+
+    @Transactional
+    public ApiDtos.InitiateRecordingResponse initiateRecording(
+        String authenticatedDeviceUuid,
+        ApiDtos.InitiateRecordingRequest req
+    ) {
+        if (!authenticatedDeviceUuid.equals(req.deviceUuid())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Device identity mismatch");
+        }
+        CallEntity call = callRepository.findById(req.callUuid())
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Parent call not found"));
+        if (!authenticatedDeviceUuid.equals(call.getDeviceUuid())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Call belongs to another device");
+        }
+
+        RecordingEntity rec = recordingRepository.findById(req.recordingUuid()).orElseGet(RecordingEntity::new);
+        rec.setRecordingUuid(req.recordingUuid());
+        rec.setCallUuid(req.callUuid());
+        rec.setDeviceUuid(authenticatedDeviceUuid);
+        rec.setMimeType(req.mimeType());
+        rec.setAudioSourceUsed(req.audioSourceUsed());
+        rec.setCapabilityState(req.capabilityState());
+        rec.setDurationMs(req.durationMs());
+        rec.setFileSizeBytes(req.fileSizeBytes());
+        rec.setSha256Checksum(req.sha256Checksum());
+        rec.setEncryptionAlgorithm(req.encryptionAlgorithm());
+        rec.setStatus(req.status());
+        rec.setFailureReason(req.failureReason());
+        rec.setUpdatedAt(Instant.now());
+        recordingRepository.save(rec);
+
+        return new ApiDtos.InitiateRecordingResponse(rec.getRecordingUuid(), rec.getStatus());
+    }
+
+    @Transactional
+    public ApiDtos.UploadAuthorizeResponse authorizeUpload(
+        String authenticatedDeviceUuid,
+        String recordingUuid,
+        ApiDtos.UploadAuthorizeRequest req
+    ) {
+        RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
+        if (!authenticatedDeviceUuid.equals(rec.getDeviceUuid())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Recording ownership denied");
+        }
+        if ("VERIFIED".equals(rec.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Recording already verified");
+        }
+
+        BlobStorageService.SasUploadTicket ticket =
+            blobStorageService.generateWriteOnlyUploadSas(authenticatedDeviceUuid, recordingUuid);
+
+        rec.setBlobContainer(properties.getAzure().getContainerName());
+        rec.setBlobPath(ticket.blobPath());
+        rec.setStatus("UPLOADING");
+        rec.setUpdatedAt(Instant.now());
+        recordingRepository.save(rec);
+
+        RecordingUploadEntity upload = new RecordingUploadEntity();
+        upload.setId(UUID.randomUUID().toString());
+        upload.setRecordingUuid(recordingUuid);
+        upload.setBlobPath(ticket.blobPath());
+        upload.setUploadStatus("AUTHORIZED");
+        upload.setExpectedSha256(req.sha256Checksum());
+        upload.setExpiresAtUtc(ticket.expiresAtUtc());
+        uploadRepository.save(upload);
+
+        return new ApiDtos.UploadAuthorizeResponse(recordingUuid, ticket.uploadUrl(), ticket.blobPath(), ticket.expiresAtUtc());
+    }
+
+    @Transactional
+    public ApiDtos.CompleteUploadResponse completeUpload(
+        String authenticatedDeviceUuid,
+        String recordingUuid,
+        ApiDtos.CompleteUploadRequest req
+    ) {
+        RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
+        if (!authenticatedDeviceUuid.equals(rec.getDeviceUuid())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Recording ownership denied");
+        }
+        String blobPath = req.blobPath() != null ? req.blobPath() : rec.getBlobPath();
+        if (blobPath == null || blobPath.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Blob path missing");
+        }
+
+        BlobStorageService.BlobVerificationResult verified =
+            blobStorageService.verifyBlobAndComputeSha256(blobPath);
+        if (!verified.exists()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Uploaded blob not found in storage");
+        }
+
+        boolean checksumMatches = req.sha256Checksum().equalsIgnoreCase(verified.actualSha256Hex())
+            && verified.sizeBytes() == req.fileSizeBytes();
+
+        RecordingUploadEntity upload = uploadRepository.findTopByRecordingUuidOrderByCreatedAtDesc(recordingUuid)
+            .orElse(null);
+        if (upload != null) {
+            upload.setVerifiedSha256(verified.actualSha256Hex());
+            upload.setUploadStatus(checksumMatches ? "COMPLETED" : "CHECKSUM_FAILED");
+            upload.setCompletedAtUtc(System.currentTimeMillis());
+            uploadRepository.save(upload);
+        }
+
+        if (!checksumMatches) {
+            rec.setStatus("FAILED");
+            rec.setFailureReason("SHA-256 checksum or size mismatch after storage upload");
+            rec.setUpdatedAt(Instant.now());
+            recordingRepository.save(rec);
+            return new ApiDtos.CompleteUploadResponse(recordingUuid, "FAILED", false, rec.isLegalHold());
+        }
+
+        rec.setStatus("VERIFIED");
+        rec.setSha256Checksum(verified.actualSha256Hex());
+        rec.setFileSizeBytes(verified.sizeBytes());
+        rec.setUpdatedAt(Instant.now());
+        recordingRepository.save(rec);
+
+        callRepository.findById(rec.getCallUuid()).ifPresent(call -> {
+            call.setRecordingStatus("VERIFIED");
+            call.setUpdatedAt(Instant.now());
+            callRepository.save(call);
+        });
+
+        deviceRepository.findByDeviceUuidAndDeletedAtIsNull(authenticatedDeviceUuid).ifPresent(dev -> {
+            dev.setLastSyncUtc(System.currentTimeMillis());
+            deviceRepository.save(dev);
+        });
+
+        auditService.log("DEVICE", authenticatedDeviceUuid, "RECORDING_UPLOAD_VERIFIED", "RECORDING", recordingUuid, null);
+        return new ApiDtos.CompleteUploadResponse(recordingUuid, "VERIFIED", true, rec.isLegalHold());
+    }
+
+    public Page<ApiDtos.RecordingSummaryDto> queryRecordings(
+        CcmsPrincipal principal,
+        String employeeId,
+        String userId,
+        String deviceUuid,
+        String status,
+        String direction,
+        String phoneNumber,
+        Long fromUtc,
+        Long toUtc,
+        Pageable pageable
+    ) {
+        List<String> scopedEmployeeIds = resolveAllowedEmployeeScope(principal);
+        String resolvedEmployeeId = employeeId;
+        if ((resolvedEmployeeId == null || resolvedEmployeeId.isBlank()) && userId != null && !userId.isBlank()) {
+            resolvedEmployeeId = employeeRepository.findByUserIdAndDeletedAtIsNull(userId.trim())
+                .map(EmployeeEntity::getId)
+                .orElse("__NO_MATCH__");
+        }
+        final String targetEmployeeId = resolvedEmployeeId;
+
+        Specification<RecordingEntity> spec = (root, query, cb) -> {
+            List<Predicate> preds = new ArrayList<>();
+            preds.add(cb.isNull(root.get("deletedAt")));
+            if (deviceUuid != null && !deviceUuid.isBlank()) {
+                preds.add(cb.equal(root.get("deviceUuid"), deviceUuid.trim()));
+            }
+            if (status != null && !status.isBlank()) {
+                preds.add(cb.equal(root.get("status"), status.trim().toUpperCase()));
+            }
+
+            boolean needsCallSubquery =
+                scopedEmployeeIds != null ||
+                (targetEmployeeId != null && !targetEmployeeId.isBlank()) ||
+                (direction != null && !direction.isBlank()) ||
+                (phoneNumber != null && !phoneNumber.isBlank()) ||
+                fromUtc != null ||
+                toUtc != null;
+
+            if (needsCallSubquery) {
+                if (scopedEmployeeIds != null && scopedEmployeeIds.isEmpty()) {
+                    return cb.disjunction();
+                }
+                var subquery = query.subquery(String.class);
+                var callRoot = subquery.from(CallEntity.class);
+                List<Predicate> callPreds = new ArrayList<>();
+                if (scopedEmployeeIds != null) {
+                    callPreds.add(callRoot.get("employeeId").in(scopedEmployeeIds));
+                }
+                if (targetEmployeeId != null && !targetEmployeeId.isBlank()) {
+                    callPreds.add(cb.equal(callRoot.get("employeeId"), targetEmployeeId.trim()));
+                }
+                if (direction != null && !direction.isBlank()) {
+                    callPreds.add(cb.equal(callRoot.get("direction"), direction.trim().toUpperCase()));
+                }
+                if (phoneNumber != null && !phoneNumber.isBlank()) {
+                    String pattern = "%" + phoneNumber.trim() + "%";
+                    callPreds.add(cb.or(
+                        cb.like(callRoot.get("phoneNumber"), pattern),
+                        cb.like(callRoot.get("callerNumber"), pattern),
+                        cb.like(callRoot.get("receiverNumber"), pattern)
+                    ));
+                }
+                if (fromUtc != null) {
+                    callPreds.add(cb.greaterThanOrEqualTo(callRoot.get("callStartUtc"), fromUtc));
+                }
+                if (toUtc != null) {
+                    callPreds.add(cb.lessThanOrEqualTo(callRoot.get("callStartUtc"), toUtc));
+                }
+                subquery.select(callRoot.get("callUuid")).where(cb.and(callPreds.toArray(new Predicate[0])));
+                preds.add(root.get("callUuid").in(subquery));
+            }
+            return cb.and(preds.toArray(new Predicate[0]));
+        };
+
+        Page<RecordingEntity> page = recordingRepository.findAll(spec, pageable);
+        if (page.isEmpty()) {
+            return page.map(r -> toRecordingSummary(r, null, null, null));
+        }
+
+        List<String> callIds = page.getContent().stream().map(RecordingEntity::getCallUuid).distinct().toList();
+        var callsById = new java.util.HashMap<String, CallEntity>();
+        callRepository.findAllById(callIds).forEach(c -> callsById.put(c.getCallUuid(), c));
+
+        List<String> deviceIds = page.getContent().stream().map(RecordingEntity::getDeviceUuid).distinct().toList();
+        var devicesById = new java.util.HashMap<String, DeviceEntity>();
+        deviceRepository.findAllById(deviceIds).forEach(d -> devicesById.put(d.getDeviceUuid(), d));
+
+        List<String> empIds = callsById.values().stream()
+            .map(CallEntity::getEmployeeId)
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .toList();
+        var employeesById = new java.util.HashMap<String, EmployeeEntity>();
+        if (!empIds.isEmpty()) {
+            employeeRepository.findAllById(empIds).forEach(e -> employeesById.put(e.getId(), e));
+        }
+
+        return page.map(rec -> {
+            CallEntity call = callsById.get(rec.getCallUuid());
+            DeviceEntity dev = devicesById.get(rec.getDeviceUuid());
+            EmployeeEntity emp = (call != null && call.getEmployeeId() != null)
+                ? employeesById.get(call.getEmployeeId())
+                : null;
+            return toRecordingSummary(rec, call, dev, emp);
+        });
+    }
+
+    private ApiDtos.RecordingSummaryDto toRecordingSummary(
+        RecordingEntity rec,
+        CallEntity call,
+        DeviceEntity dev,
+        EmployeeEntity emp
+    ) {
+        String empNumber = (emp != null && emp.getPhoneExtension() != null && !emp.getPhoneExtension().isBlank())
+            ? emp.getPhoneExtension().trim()
+            : null;
+        boolean isOutgoing = call != null && "OUTGOING".equalsIgnoreCase(call.getDirection());
+        String remoteNumber = call != null ? call.getPhoneNumber() : null;
+        String callerNumber = call != null
+            ? firstNonBlank(call.getCallerNumber(), isOutgoing ? empNumber : remoteNumber)
+            : null;
+        String receiverNumber = call != null
+            ? firstNonBlank(call.getReceiverNumber(), isOutgoing ? remoteNumber : empNumber)
+            : null;
+
+        return new ApiDtos.RecordingSummaryDto(
+            rec.getRecordingUuid(),
+            rec.getCallUuid(),
+            rec.getDeviceUuid(),
+            dev != null ? dev.getDeviceCode() : null,
+            emp != null ? emp.getId() : (call != null ? call.getEmployeeId() : null),
+            emp != null ? emp.getFullName() : null,
+            emp != null ? emp.getEmployeeCode() : null,
+            emp != null ? emp.getDepartment() : null,
+            remoteNumber,
+            callerNumber,
+            receiverNumber,
+            call != null ? call.getDirection() : null,
+            call != null ? call.getCallState() : null,
+            call != null ? call.getCallStartUtc() : null,
+            rec.getMimeType(),
+            rec.getAudioSourceUsed(),
+            rec.getCapabilityState(),
+            rec.getDurationMs(),
+            rec.getFileSizeBytes(),
+            rec.getSha256Checksum(),
+            rec.getEncryptionAlgorithm(),
+            rec.getStatus(),
+            rec.getFailureReason(),
+            rec.isLegalHold(),
+            rec.getBlobPath() != null && !rec.getBlobPath().isBlank(),
+            rec.getCreatedAt() != null ? rec.getCreatedAt().toString() : null
+        );
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) return null;
+        for (String v : values) {
+            if (v != null && !v.isBlank()) {
+                return v.trim();
+            }
+        }
+        return null;
+    }
+
+    public RecordingEntity getRecordingAuthorized(String recordingUuid, CcmsPrincipal principal) {
+        RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
+        CallEntity call = callRepository.findById(rec.getCallUuid())
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Call not found"));
+        enforceCallAccess(call, principal);
+        return rec;
+    }
+
+    public InputStream openPlaybackStream(String recordingUuid, CcmsPrincipal principal) {
+        RecordingEntity rec = getRecordingAuthorized(recordingUuid, principal);
+        if (rec.getBlobPath() == null || rec.getBlobPath().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No audio blob uploaded for this recording");
+        }
+        auditService.log("USER", principal.id(), "RECORDING_PLAYED", "RECORDING", recordingUuid, null);
+        return blobStorageService.openBlobStream(rec.getBlobPath());
+    }
+
+    @Transactional
+    public void deleteRecording(String recordingUuid, CcmsPrincipal principal) {
+        RecordingEntity rec = getRecordingAuthorized(recordingUuid, principal);
+        if (rec.isLegalHold()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Recording is under legal hold and cannot be deleted");
+        }
+        blobStorageService.deleteBlob(rec.getBlobPath());
+        rec.setDeletedAt(Instant.now());
+        recordingRepository.save(rec);
+        auditService.log("USER", principal.id(), "RECORDING_DELETED", "RECORDING", recordingUuid, null);
+    }
+
+    private List<String> resolveAllowedEmployeeScope(CcmsPrincipal principal) {
+        if (principal.hasRole("SUPER_ADMIN") || principal.hasRole("ADMIN")) {
+            return null; // full org visibility
+        }
+        EmployeeEntity self = employeeRepository.findByUserIdAndDeletedAtIsNull(principal.id()).orElse(null);
+        if (self == null) return List.of();
+        if (principal.hasRole("MANAGER")) {
+            List<String> ids = new ArrayList<>();
+            ids.add(self.getId());
+            employeeRepository.findByManagerIdAndDeletedAtIsNull(self.getId()).forEach(e -> ids.add(e.getId()));
+            return ids;
+        }
+        return List.of(self.getId());
+    }
+
+    private void enforceCallAccess(CallEntity call, CcmsPrincipal principal) {
+        List<String> allowed = resolveAllowedEmployeeScope(principal);
+        if (allowed != null && (call.getEmployeeId() == null || !allowed.contains(call.getEmployeeId()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not authorized to access this employee's call/recording");
+        }
+    }
+}
