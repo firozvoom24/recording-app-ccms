@@ -135,6 +135,14 @@ fun BackgroundAgentScreen(
                             "Off (Mic Fallback)"
                         },
                     )
+                    KeyValueRow(
+                        "Battery Protection",
+                        if (compatibility.isBatteryOptimizationIgnored) {
+                            "Unrestricted (Protected)"
+                        } else {
+                            "Optimized (May kill Helper)"
+                        },
+                    )
                     KeyValueRow("Pending Uploads", metrics.pendingUploads.toString())
                     KeyValueRow("Last Sync", formatUtcTimestamp(device?.lastSyncUtc), monospace = true)
                     KeyValueRow("Last Heartbeat", formatUtcTimestamp(device?.lastHeartbeatUtc), monospace = true)
@@ -165,6 +173,28 @@ fun BackgroundAgentScreen(
                         }
                     }
 
+                    if (!compatibility.isBatteryOptimizationIgnored) {
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        CcmsCallAccessibilityService.openBatteryOptimizationSettingsIntent(context),
+                                    )
+                                } catch (_: Exception) {
+                                    context.startActivity(
+                                        CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("disable_battery_optimization_button"),
+                        ) {
+                            Text("Set Battery to Unrestricted (Keep Helper ON)")
+                        }
+                    }
+
                     if (!compatibility.isAccessibilityHelperEnabled && !compatibility.hasCaptureAudioOutput) {
                         OutlinedButton(
                             onClick = {
@@ -176,6 +206,24 @@ fun BackgroundAgentScreen(
                                 .testTag("enable_accessibility_helper_button"),
                         ) {
                             Text("Enable Call Audio Helper (Accessibility)")
+                        }
+                        Text(
+                            text = "If Accessibility turns off or is greyed out on Android 13–15: open App Info -> 3 dots (top right) -> Allow restricted settings, and set Battery to Unrestricted.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(
+                                    CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_app_info_button"),
+                        ) {
+                            Text("Open App Info (Restricted Settings / Autostart)")
                         }
                     }
 

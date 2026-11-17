@@ -83,33 +83,51 @@ class EncryptedAudioStorage(
         }
     }
 
-    /**
-     * Decrypts the local Keystore-protected .enc file into a temporary staging file in cacheDir
-     * for TLS-encrypted upload to Azure Blob Storage so browser playback in Admin Panel works.
-     * Caller must delete [PreparedUploadAudio.uploadFile] in a finally block.
-     */
-    fun stageDecryptedUploadFile(recording: RecordingEntity): PreparedUploadAudio? {
+    fun verifyAndStageUploadFile(recording: RecordingEntity): PreparedUploadAudio? {
         val path = recording.encryptedFilePath ?: return null
         val encFile = File(path)
         if (!encFile.exists() || encFile.length() <= 13L) return null
 
+        val expectedSha = recording.sha256Checksum ?: return null
+        val fileBytes = try {
+            encFile.readBytes()
+        } catch (_: Exception) {
+            return null
+        }
+
+        val actualSha = MessageDigest.getInstance("SHA-256")
+            .digest(fileBytes)
+            .joinToString("") { "%02x".format(it) }
+        if (!actualSha.equals(expectedSha, ignoreCase = true)) return null
+
         return try {
-            val payload = EncryptedPayload.fromFramedBytes(encFile.readBytes())
+            val payload = EncryptedPayload.fromFramedBytes(fileBytes)
             val plaintext = cryptoProvider.decrypt(payload)
             if (plaintext.isEmpty()) return null
 
             val stagingDir = File(context.cacheDir, "upload_staging").apply { mkdirs() }
             val tempOut = File(stagingDir, "${recording.recordingUuid}.m4a")
             tempOut.writeBytes(plaintext)
+            val uploadSha = MessageDigest.getInstance("SHA-256")
+                .digest(plaintext)
+                .joinToString("") { "%02x".format(it) }
             PreparedUploadAudio(
                 uploadFile = tempOut,
                 byteSize = tempOut.length(),
-                sha256Checksum = sha256Hex(tempOut),
+                sha256Checksum = uploadSha,
             )
         } catch (_: Exception) {
             null
         }
     }
+
+    /**
+     * Decrypts the local Keystore-protected .enc file into a temporary staging file in cacheDir
+     * for TLS-encrypted upload to Azure Blob Storage so browser playback in Admin Panel works.
+     * Caller must delete [PreparedUploadAudio.uploadFile] in a finally block.
+     */
+    fun stageDecryptedUploadFile(recording: RecordingEntity): PreparedUploadAudio? =
+        verifyAndStageUploadFile(recording)
 
     fun canPurgeLocally(
         recording: RecordingEntity,

@@ -265,6 +265,57 @@ fun ConsentAndEnrollScreen(
                             Text("Enable Call Audio Helper (Accessibility)")
                         }
                     }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (compatibility.isBatteryOptimizationIgnored) {
+                                Icons.Filled.CheckCircle
+                            } else {
+                                Icons.Filled.Warning
+                            },
+                            contentDescription = null,
+                            tint = if (compatibility.isBatteryOptimizationIgnored) {
+                                StatusVerifiedEmerald
+                            } else {
+                                StatusWarningAmber
+                            },
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (compatibility.isBatteryOptimizationIgnored) {
+                                "Battery Optimization: Unrestricted (Protected)"
+                            } else {
+                                "Battery Optimization: Set to Unrestricted so Audio Helper stays ON"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    if (!compatibility.isBatteryOptimizationIgnored) {
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        CcmsCallAccessibilityService.openBatteryOptimizationSettingsIntent(context),
+                                    )
+                                } catch (_: Exception) {
+                                    context.startActivity(
+                                        CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("setup_battery_optimization_button"),
+                        ) {
+                            Text("Set Battery to Unrestricted")
+                        }
+                    }
                 }
             }
 

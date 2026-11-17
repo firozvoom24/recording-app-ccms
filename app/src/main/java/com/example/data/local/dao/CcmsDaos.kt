@@ -142,7 +142,7 @@ interface SyncQueueDao {
     suspend fun getPendingCount(): Int
 
     @Query(
-        "SELECT * FROM sync_queue WHERE status IN ('PENDING', 'RETRY_SCHEDULED') AND next_retry_utc <= :nowUtc ORDER BY created_at_utc ASC",
+        "SELECT * FROM sync_queue WHERE status IN ('PENDING', 'RETRY_SCHEDULED') AND next_retry_utc <= :nowUtc ORDER BY retry_count ASC, created_at_utc DESC",
     )
     suspend fun getDueItems(nowUtc: Long): List<SyncQueueEntity>
 

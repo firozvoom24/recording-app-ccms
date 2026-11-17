@@ -33,6 +33,7 @@ data class DeviceCompatibilityReport(
     val isDefaultDialer: Boolean,
     val hasCaptureAudioOutput: Boolean,
     val isAccessibilityHelperEnabled: Boolean = false,
+    val isBatteryOptimizationIgnored: Boolean = false,
     val hasVerifiedTwoWayHardwareTest: Boolean,
     val capabilityState: RecordingCapabilityState,
     val technicalReason: String,
@@ -50,6 +51,7 @@ data class DeviceCompatibilityReport(
         appendLine("- Default Dialer Role Held: $isDefaultDialer")
         appendLine("- Privileged CAPTURE_AUDIO_OUTPUT: $hasCaptureAudioOutput")
         appendLine("- Accessibility Call Audio Helper: $isAccessibilityHelperEnabled")
+        appendLine("- Battery Optimization Unrestricted: $isBatteryOptimizationIgnored")
         appendLine("- Verified 2-Way Call Audio Test: $hasVerifiedTwoWayHardwareTest")
         appendLine("- Capability State: $capabilityState")
         appendLine("- Technical Reason: $technicalReason")

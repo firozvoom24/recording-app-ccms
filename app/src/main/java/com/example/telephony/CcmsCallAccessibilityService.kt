@@ -1,9 +1,12 @@
 package com.example.telephony
 
 import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.accessibility.AccessibilityEvent
@@ -20,15 +23,6 @@ class CcmsCallAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         _isConnected.value = true
-        runCatching {
-            val hasPhoneState = androidx.core.content.ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.READ_PHONE_STATE,
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (hasPhoneState) {
-                PhoneStateReceiver.startMonitoringServiceIfPermitted(this)
-            }
-        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -42,6 +36,11 @@ class CcmsCallAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         _isConnected.value = false
         return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        _isConnected.value = false
+        super.onDestroy()
     }
 
     companion object {
@@ -70,6 +69,27 @@ class CcmsCallAccessibilityService : AccessibilityService() {
 
         fun openAccessibilitySettingsIntent(): Intent {
             return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+
+        @SuppressLint("BatteryLife")
+        fun openBatteryOptimizationSettingsIntent(context: Context): Intent {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(Settings.ACTION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+        }
+
+        fun openAppInfoSettingsIntent(context: Context): Intent {
+            return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }

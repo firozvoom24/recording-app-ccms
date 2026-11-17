@@ -67,7 +67,7 @@ class SyncScheduler(private val context: Context) {
 
         WorkManager.getInstance(context).enqueueUniqueWork(
             UNIQUE_IMMEDIATE_SYNC,
-            ExistingWorkPolicy.REPLACE,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request,
         )
     }

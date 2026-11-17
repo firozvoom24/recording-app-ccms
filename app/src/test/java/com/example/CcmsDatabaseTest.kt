@@ -173,9 +173,22 @@ class CcmsDatabaseTest {
         assertEquals(0, db.syncQueueDao().getDueItems(nowUtc = 100_000L).size)
 
         db.syncQueueDao().resetStuckInProgress(staleBeforeUtc = 40_000L, nowUtc = 100_000L)
+        val freshItem = SyncQueueEntity(
+            entityType = SyncEntityType.CALL_METADATA.name,
+            entityUuid = "call-fresh-1",
+            status = SyncStatus.PENDING.name,
+            retryCount = 0,
+            nextRetryUtc = 50_000L,
+            lastError = null,
+            createdAtUtc = 50_000L,
+            updatedAtUtc = 50_000L,
+        )
+        db.syncQueueDao().enqueueIfAbsent(freshItem)
+
         val recovered = db.syncQueueDao().getDueItems(nowUtc = 100_000L)
-        assertEquals(1, recovered.size)
-        assertEquals(SyncStatus.RETRY_SCHEDULED.name, recovered.first().status)
+        assertEquals(2, recovered.size)
+        assertEquals("call-fresh-1", recovered.first().entityUuid)
+        assertEquals(SyncStatus.RETRY_SCHEDULED.name, recovered[1].status)
         assertEquals("HTTP 403 Forbidden", db.syncQueueDao().observeLatestSyncError().first())
     }
 }

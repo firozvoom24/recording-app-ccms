@@ -113,15 +113,15 @@ class CallEventCoordinator(
                 (remoteNumber == null && callLogEntry.phoneNumber == null) ||
                 (remoteNumber != null && !samePhoneTail(remoteNumber, callLogEntry.phoneNumber))
             ) {
-                // Android Telecom often flushes the CallLog row ~500-1500ms after IDLE
-                delay(1200L)
+                // Android Telecom usually flushes the CallLog row within ~500-700ms after IDLE
+                delay(700L)
                 callLogEntry = CallNumberResolver.resolveCallLogEntry(
                     context = context,
                     callStartUtc = baseOutcome.callStartUtc,
                     callEndUtc = baseOutcome.callEndUtc,
                 )
                 if (callLogEntry == null && remoteNumber == null) {
-                    delay(800L)
+                    delay(700L)
                     callLogEntry = CallNumberResolver.resolveCallLogEntry(
                         context = context,
                         callStartUtc = baseOutcome.callStartUtc,
@@ -162,9 +162,16 @@ class CallEventCoordinator(
                 recordingStopResult = stopResult,
             )
             val config = repository.configFlow.firstOrNull()
+            val wifiOnly = config?.wifiOnlyUpload ?: false
+            val requireCharging = config?.requireChargingForUpload ?: false
+            if (!wifiOnly && !requireCharging) {
+                scope.launch {
+                    repository.processSyncQueue()
+                }
+            }
             syncScheduler.triggerImmediateSync(
-                wifiOnly = config?.wifiOnlyUpload ?: false,
-                requireCharging = config?.requireChargingForUpload ?: false,
+                wifiOnly = wifiOnly,
+                requireCharging = requireCharging,
             )
         }
     }

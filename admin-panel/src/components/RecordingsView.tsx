@@ -57,6 +57,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [totalElements, setTotalElements] = useState(0);
   const [totalPages, setTotalPages] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Filters
@@ -106,8 +107,10 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   }, []);
 
   const loadRecordings = useCallback(
-    async (targetPage = page) => {
-      setLoading(true);
+    async (targetPage = page, silent = false) => {
+      if (!silent) {
+        setLoading(true);
+      }
       setError(null);
       try {
         const filter: RecordingFilter = {
@@ -127,9 +130,13 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
         setTotalElements(res.totalElements);
         setTotalPages(res.totalPages);
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : 'Failed to load recordings');
+        if (!silent) {
+          setError(err instanceof ApiError ? err.message : 'Failed to load recordings');
+        }
       } finally {
-        setLoading(false);
+        if (!silent) {
+          setLoading(false);
+        }
       }
     },
     [selectedUserEmployeeId, selectedDeviceUuid, direction, status, phoneNumber, fromDate, toDate, page]
@@ -142,6 +149,14 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   useEffect(() => {
     void loadRecordings(page);
   }, [loadRecordings, page]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const id = window.setInterval(() => {
+      void loadRecordings(page, true);
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [autoRefresh, loadRecordings, page]);
 
   const userFilterOptions = useMemo(() => {
     return users
@@ -209,10 +224,19 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
               : 'Filter by user, device, direction, phone number, verification status, or date range.'}
           </div>
         </div>
-        <button className="btn" onClick={() => void loadRecordings(page)} disabled={loading}>
-          <RefreshCw size={14} />
-          Refresh
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button
+            className={`btn btn-sm ${autoRefresh ? 'btn-primary' : ''}`}
+            onClick={() => setAutoRefresh((v) => !v)}
+            title="Automatically refresh recordings every 10 seconds"
+          >
+            Auto: {autoRefresh ? 'ON (10s)' : 'OFF'}
+          </button>
+          <button className="btn" onClick={() => void loadRecordings(page)} disabled={loading}>
+            <RefreshCw size={14} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Filters */}

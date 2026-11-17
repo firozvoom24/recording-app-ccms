@@ -664,16 +664,9 @@ class CcmsRepository(
             return reportMetadataOnlyRecording(rec, deviceUuid, rec.status, rec.failureReason)
         }
 
-        if (!encryptedAudioStorage.verifyIntegrity(rec)) {
-            val reason = "Local encrypted file failed SHA-256 / GCM integrity check prior to upload."
-            recordingDao.markUploadResult(rec.recordingUuid, RecordingStatus.FAILED.name, false, false, null)
-            callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.FAILED.name, System.currentTimeMillis())
-            return reportMetadataOnlyRecording(rec, deviceUuid, RecordingStatus.FAILED.name, reason)
-        }
-
-        val stagedUpload = encryptedAudioStorage.stageDecryptedUploadFile(rec)
+        val stagedUpload = encryptedAudioStorage.verifyAndStageUploadFile(rec)
         if (stagedUpload == null) {
-            val reason = "Failed to decrypt local audio staging file for upload."
+            val reason = "Local encrypted file failed SHA-256 / GCM integrity check or decryption prior to upload."
             recordingDao.markUploadResult(rec.recordingUuid, RecordingStatus.FAILED.name, false, false, null)
             callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.FAILED.name, System.currentTimeMillis())
             return reportMetadataOnlyRecording(rec, deviceUuid, RecordingStatus.FAILED.name, reason)

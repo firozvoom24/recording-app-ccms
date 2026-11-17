@@ -52,7 +52,7 @@ class CallMonitorService : Service() {
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, primaryType)
-            } catch (_: SecurityException) {
+            } catch (_: Exception) {
                 try {
                     startForeground(
                         NOTIFICATION_ID,
@@ -63,8 +63,6 @@ class CallMonitorService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-            } catch (_: Exception) {
-                startForeground(NOTIFICATION_ID, notification)
             }
         } else {
             startForeground(NOTIFICATION_ID, notification)

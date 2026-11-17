@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
 import com.example.emm.CcmsDeviceAdminReceiver
@@ -30,6 +31,7 @@ class DeviceCompatibilityInspector(
 
         val isDefaultDialer = checkIsDefaultDialer()
         val isAccessibilityEnabled = CcmsCallAccessibilityService.isEnabled(context)
+        val isBatteryIgnored = checkBatteryOptimizationIgnored()
 
         val captureAudioGranted = isGranted(Manifest.permission.CAPTURE_AUDIO_OUTPUT)
         val recordAudioGranted = isGranted(Manifest.permission.RECORD_AUDIO)
@@ -109,6 +111,7 @@ class DeviceCompatibilityInspector(
             isDefaultDialer = isDefaultDialer,
             hasCaptureAudioOutput = captureAudioGranted,
             isAccessibilityHelperEnabled = isAccessibilityEnabled,
+            isBatteryOptimizationIgnored = isBatteryIgnored,
             hasVerifiedTwoWayHardwareTest = hasVerifiedTwoWayTest,
             capabilityState = state,
             technicalReason = reason,
@@ -181,6 +184,16 @@ class DeviceCompatibilityInspector(
                 val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
                 telecom?.defaultDialerPackage == context.packageName
             }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun checkBatteryOptimizationIgnored(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
         } catch (_: Exception) {
             false
         }
