@@ -55,6 +55,18 @@ class CallRecordingEngine(
 
     fun isRecording(): Boolean = activeSession != null
 
+    @Synchronized
+    fun discardStaleActiveSession() {
+        val stale = activeSession
+        activeSession = null
+        val recorder = mediaRecorder
+        mediaRecorder = null
+        runCatching { recorder?.stop() }
+        runCatching { recorder?.reset() }
+        runCatching { recorder?.release() }
+        stale?.tempPlaintextFile?.delete()
+    }
+
     private data class SourceCandidate(
         val audioSource: Int,
         val label: String,
@@ -99,6 +111,11 @@ class CallRecordingEngine(
         } else if (report.isAccessibilityHelperEnabled) {
             listOf(
                 SourceCandidate(
+                    MediaRecorder.AudioSource.VOICE_CALL,
+                    "ACCESSIBILITY_VOICE_CALL",
+                    RecordingCapabilityState.ACCESSIBILITY_ASSISTED,
+                ),
+                SourceCandidate(
                     MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     "ACCESSIBILITY_VOICE_RECOGNITION",
                     RecordingCapabilityState.ACCESSIBILITY_ASSISTED,
@@ -137,43 +154,46 @@ class CallRecordingEngine(
         val recordingUuid = UUID.randomUUID().toString()
         val stagingDir = File(context.cacheDir, "rec_staging").apply { mkdirs() }
         var lastError = "No compatible audio source succeeded."
+        val sampleRates = listOf(16_000, 44_100)
 
         for (candidate in candidates) {
-            val tempFile = File(stagingDir, "$recordingUuid.m4a")
-            var recorder: MediaRecorder? = null
-            try {
-                recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    MediaRecorder(context)
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaRecorder()
+            for (sampleRate in sampleRates) {
+                val tempFile = File(stagingDir, "$recordingUuid.m4a")
+                var recorder: MediaRecorder? = null
+                try {
+                    recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        MediaRecorder(context)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        MediaRecorder()
+                    }
+                    recorder.apply {
+                        setAudioSource(candidate.audioSource)
+                        setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                        setAudioEncodingBitRate(if (sampleRate >= 44_100) 96_000 else 64_000)
+                        setAudioSamplingRate(sampleRate)
+                        setOutputFile(tempFile.absolutePath)
+                        prepare()
+                        start()
+                    }
+                    mediaRecorder = recorder
+                    val session = ActiveRecordingSession(
+                        recordingUuid = recordingUuid,
+                        callUuid = callUuid,
+                        tempPlaintextFile = tempFile,
+                        audioSourceLabel = candidate.label,
+                        capabilityStateName = candidate.capabilityState.name,
+                        startedAtUtc = System.currentTimeMillis(),
+                    )
+                    activeSession = session
+                    return RecordingStartResult.Started(session)
+                } catch (ex: Exception) {
+                    lastError = "${candidate.label}@${sampleRate}Hz: ${ex.message ?: ex.javaClass.simpleName}"
+                    runCatching { recorder?.reset() }
+                    runCatching { recorder?.release() }
+                    tempFile.delete()
                 }
-                recorder.apply {
-                    setAudioSource(candidate.audioSource)
-                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setAudioEncodingBitRate(96_000)
-                    setAudioSamplingRate(16_000)
-                    setOutputFile(tempFile.absolutePath)
-                    prepare()
-                    start()
-                }
-                mediaRecorder = recorder
-                val session = ActiveRecordingSession(
-                    recordingUuid = recordingUuid,
-                    callUuid = callUuid,
-                    tempPlaintextFile = tempFile,
-                    audioSourceLabel = candidate.label,
-                    capabilityStateName = candidate.capabilityState.name,
-                    startedAtUtc = System.currentTimeMillis(),
-                )
-                activeSession = session
-                return RecordingStartResult.Started(session)
-            } catch (ex: Exception) {
-                lastError = "${candidate.label}: ${ex.message ?: ex.javaClass.simpleName}"
-                runCatching { recorder?.reset() }
-                runCatching { recorder?.release() }
-                tempFile.delete()
             }
         }
 

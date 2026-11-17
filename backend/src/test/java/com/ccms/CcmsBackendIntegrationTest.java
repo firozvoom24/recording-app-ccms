@@ -447,5 +447,12 @@ class CcmsBackendIntegrationTest {
                 ))))
             .andExpect(status().isCreated())
             .andExpect(jsonPath("$.employee_id").isNotEmpty());
+
+        // 14. Missing/expired bearer token on protected routes must return 401 (not 403)
+        // so Android OkHttp Authenticator & Admin Panel auto-refresh fire cleanly.
+        mockMvc.perform(post("/api/v1/calls")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+            .andExpect(status().isUnauthorized());
     }
 }

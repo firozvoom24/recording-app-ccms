@@ -3,6 +3,8 @@ package com.ccms.web;
 import com.ccms.domain.RecordingEntity;
 import com.ccms.security.CcmsPrincipal;
 import com.ccms.service.CallRecordingService;
+import com.ccms.storage.BlobStorageService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.data.domain.Page;
@@ -17,15 +19,21 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
 import java.io.InputStream;
 
 @RestController
 @RequestMapping("/api/v1/recordings")
 public class RecordingController {
     private final CallRecordingService callRecordingService;
+    private final BlobStorageService blobStorageService;
 
-    public RecordingController(CallRecordingService callRecordingService) {
+    public RecordingController(
+        CallRecordingService callRecordingService,
+        BlobStorageService blobStorageService
+    ) {
         this.callRecordingService = callRecordingService;
+        this.blobStorageService = blobStorageService;
     }
 
     @PostMapping("/initiate")
@@ -45,6 +53,20 @@ public class RecordingController {
         @Valid @RequestBody ApiDtos.UploadAuthorizeRequest req
     ) {
         return callRecordingService.authorizeUpload(principal.id(), recordingUuid, req);
+    }
+
+    @PutMapping("/{id}/blob-upload")
+    @ResponseStatus(HttpStatus.CREATED)
+    public void uploadSignedLocalBlob(
+        @PathVariable("id") String recordingUuid,
+        @RequestParam("blobPath") String blobPath,
+        @RequestParam("expires") long expires,
+        @RequestParam("sig") String sig,
+        HttpServletRequest request
+    ) throws IOException {
+        try (InputStream in = request.getInputStream()) {
+            blobStorageService.storeSignedUpload(recordingUuid, blobPath, expires, sig, in);
+        }
     }
 
     @PostMapping("/{id}/complete")

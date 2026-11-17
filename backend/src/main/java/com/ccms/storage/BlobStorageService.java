@@ -10,4 +10,8 @@ public interface BlobStorageService {
     BlobVerificationResult verifyBlobAndComputeSha256(String blobPath);
     InputStream openBlobStream(String blobPath);
     void deleteBlob(String blobPath);
+
+    default void storeSignedUpload(String recordingUuid, String blobPath, long expiresAtUtc, String signature, InputStream content) {
+        throw new UnsupportedOperationException("Direct signed upload is only active in local storage mode");
+    }
 }

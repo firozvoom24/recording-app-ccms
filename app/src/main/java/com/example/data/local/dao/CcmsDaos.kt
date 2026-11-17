@@ -146,6 +146,16 @@ interface SyncQueueDao {
     )
     suspend fun getDueItems(nowUtc: Long): List<SyncQueueEntity>
 
+    @Query(
+        "UPDATE sync_queue SET status = 'RETRY_SCHEDULED', updated_at_utc = :nowUtc WHERE status = 'IN_PROGRESS' AND updated_at_utc < :staleBeforeUtc",
+    )
+    suspend fun resetStuckInProgress(staleBeforeUtc: Long, nowUtc: Long)
+
+    @Query(
+        "SELECT last_error FROM sync_queue WHERE status IN ('PENDING', 'RETRY_SCHEDULED', 'IN_PROGRESS', 'FAILED') AND last_error IS NOT NULL ORDER BY updated_at_utc DESC LIMIT 1",
+    )
+    fun observeLatestSyncError(): Flow<String?>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun enqueueIfAbsent(item: SyncQueueEntity): Long
 

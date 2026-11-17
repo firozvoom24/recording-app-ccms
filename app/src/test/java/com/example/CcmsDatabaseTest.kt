@@ -156,4 +156,26 @@ class CcmsDatabaseTest {
         assertTrue(report.permissions.isNotEmpty())
         assertTrue(report.toMarkdownReport().contains("CCMS Device Compatibility"))
     }
+
+    @Test
+    fun `stale IN_PROGRESS sync items reset to RETRY_SCHEDULED and expose latest error`() = runTest {
+        val item = SyncQueueEntity(
+            entityType = SyncEntityType.CALL_METADATA.name,
+            entityUuid = "call-stuck-1",
+            status = SyncStatus.IN_PROGRESS.name,
+            retryCount = 1,
+            nextRetryUtc = 1_000L,
+            lastError = "HTTP 403 Forbidden",
+            createdAtUtc = 1_000L,
+            updatedAtUtc = 10_000L,
+        )
+        db.syncQueueDao().enqueueIfAbsent(item)
+        assertEquals(0, db.syncQueueDao().getDueItems(nowUtc = 100_000L).size)
+
+        db.syncQueueDao().resetStuckInProgress(staleBeforeUtc = 40_000L, nowUtc = 100_000L)
+        val recovered = db.syncQueueDao().getDueItems(nowUtc = 100_000L)
+        assertEquals(1, recovered.size)
+        assertEquals(SyncStatus.RETRY_SCHEDULED.name, recovered.first().status)
+        assertEquals("HTTP 403 Forbidden", db.syncQueueDao().observeLatestSyncError().first())
+    }
 }

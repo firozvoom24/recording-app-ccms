@@ -46,18 +46,23 @@ class CallMonitorService : Service() {
                 Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
             val primaryType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPermission) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, primaryType)
             } catch (_: SecurityException) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-                )
+                try {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    )
+                } catch (_: Exception) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
             } catch (_: Exception) {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -71,6 +76,7 @@ class CallMonitorService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        (applicationContext as? CcmsApplication)?.container?.syncScheduler?.triggerImmediateSync()
         stopMonitoring()
         stopSelf(startId)
     }

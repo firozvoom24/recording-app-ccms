@@ -36,6 +36,8 @@ import com.example.telephony.ActiveCallContext
 import com.example.telephony.CompletedCallOutcome
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import retrofit2.HttpException
 import java.io.File
@@ -71,6 +73,7 @@ class CcmsRepository(
     private val configDao = database.configurationDao()
     private val auditDao = database.auditDao()
     private val txCallDao = database.transactionalCallDao()
+    private val syncMutex = Mutex()
 
     val deviceFlow: Flow<DeviceEntity?> = deviceDao.observeDevice()
     val callsWithRecordingsFlow: Flow<List<CallWithRecording>> = callDao.observeCallsWithRecordings()
@@ -84,6 +87,9 @@ class CcmsRepository(
     val failedOrBlockedFlow: Flow<Int> = recordingDao.observeFailedOrBlockedRecordingCount()
     val pendingUploadsFlow: Flow<Int> = syncQueueDao.observePendingCount()
     val localStorageBytesFlow: Flow<Long> = recordingDao.observeLocalStorageBytes()
+    val latestSyncErrorFlow: Flow<String?> = syncQueueDao.observeLatestSyncError()
+
+    suspend fun hasPendingSyncItems(): Boolean = syncQueueDao.getPendingCount() > 0
 
     suspend fun ensureInitialized() {
         val now = System.currentTimeMillis()
@@ -536,7 +542,7 @@ class CcmsRepository(
         }
     }
 
-    suspend fun processSyncQueue(): Result<Int> {
+    suspend fun processSyncQueue(): Result<Int> = syncMutex.withLock {
         ensureInitialized()
         val device = deviceDao.getDevice()
             ?: return Result.failure(IllegalStateException("Device not initialized"))
@@ -545,8 +551,11 @@ class CcmsRepository(
         }
 
         val now = System.currentTimeMillis()
+        syncQueueDao.resetStuckInProgress(staleBeforeUtc = now - 60_000L, nowUtc = now)
         val dueItems = syncQueueDao.getDueItems(now)
         var syncedCount = 0
+        var failedCount = 0
+        var lastErrMsg: String? = null
 
         for (item in dueItems) {
             syncQueueDao.updateStatus(
@@ -554,7 +563,7 @@ class CcmsRepository(
                 status = SyncStatus.IN_PROGRESS.name,
                 retryCount = item.retryCount,
                 nextRetryUtc = item.nextRetryUtc,
-                lastError = null,
+                lastError = item.lastError,
                 updatedAtUtc = System.currentTimeMillis(),
             )
             val stepResult = when (item.entityType) {
@@ -574,7 +583,11 @@ class CcmsRepository(
                 )
                 syncedCount++
             } else {
-                val errMsg = stepResult.exceptionOrNull()?.message ?: "Unknown sync failure"
+                val errMsg = stepResult.exceptionOrNull()?.let { ex ->
+                    if (ex is Exception) formatReadableNetworkError(ex) else ex.message
+                } ?: "Unknown sync failure"
+                lastErrMsg = errMsg
+                failedCount++
                 val nextRetries = item.retryCount + 1
                 val backoffMs = (30_000L shl nextRetries.coerceAtMost(6)).coerceAtMost(3_600_000L)
                 syncQueueDao.updateStatus(
@@ -585,14 +598,22 @@ class CcmsRepository(
                     lastError = errMsg,
                     updatedAtUtc = System.currentTimeMillis(),
                 )
-                return Result.failure(IllegalStateException(errMsg))
             }
         }
 
         if (syncedCount > 0) {
             deviceDao.updateLastSync(device.deviceUuid, System.currentTimeMillis())
         }
-        return Result.success(syncedCount)
+        return if (failedCount > 0) {
+            val summary = if (syncedCount > 0) {
+                "Synced $syncedCount item(s), $failedCount pending retry: $lastErrMsg"
+            } else {
+                lastErrMsg ?: "Sync failed for $failedCount item(s)."
+            }
+            Result.failure(IllegalStateException(summary))
+        } else {
+            Result.success(syncedCount)
+        }
     }
 
     private suspend fun syncCallMetadata(callUuid: String): Result<Unit> {
@@ -622,43 +643,41 @@ class CcmsRepository(
             callDao.markMetadataSynced(callUuid, System.currentTimeMillis())
             Result.success(Unit)
         } catch (ex: Exception) {
-            Result.failure(ex)
+            Result.failure(IllegalStateException(formatReadableNetworkError(ex), ex))
         }
     }
 
     private suspend fun syncRecordingItem(recordingUuid: String, deviceUuid: String): Result<Unit> {
         val rec = recordingDao.getRecordingByUuid(recordingUuid) ?: return Result.success(Unit)
-        val hasLocalBlob = !rec.encryptedFilePath.isNullOrBlank() && !rec.sha256Checksum.isNullOrBlank()
-        if (!hasLocalBlob) {
-            return try {
-                apiService.initiateRecording(
-                    InitiateRecordingRequest(
-                        recordingUuid = rec.recordingUuid,
-                        callUuid = rec.callUuid,
-                        deviceUuid = deviceUuid,
-                        mimeType = rec.mimeType,
-                        audioSourceUsed = rec.audioSourceUsed,
-                        capabilityState = rec.capabilityState,
-                        durationMs = rec.durationMs,
-                        fileSizeBytes = rec.fileSizeBytes,
-                        sha256Checksum = rec.sha256Checksum,
-                        encryptionAlgorithm = rec.encryptionAlgorithm,
-                        status = rec.status,
-                        failureReason = rec.failureReason,
-                    ),
-                )
-                Result.success(Unit)
-            } catch (ex: Exception) {
-                Result.failure(ex)
+
+        // Ensure parent call row exists on the backend before calling /recordings/initiate
+        val parentCall = callDao.getCallByUuid(rec.callUuid)
+        if (parentCall != null && !parentCall.metadataSynced) {
+            val metaResult = syncCallMetadata(parentCall.callUuid)
+            if (metaResult.isFailure) {
+                return metaResult
             }
         }
 
+        val hasLocalBlob = !rec.encryptedFilePath.isNullOrBlank() && !rec.sha256Checksum.isNullOrBlank()
+        if (!hasLocalBlob) {
+            return reportMetadataOnlyRecording(rec, deviceUuid, rec.status, rec.failureReason)
+        }
+
         if (!encryptedAudioStorage.verifyIntegrity(rec)) {
-            return Result.failure(IllegalStateException("Local encrypted file failed SHA-256 / GCM integrity check prior to upload."))
+            val reason = "Local encrypted file failed SHA-256 / GCM integrity check prior to upload."
+            recordingDao.markUploadResult(rec.recordingUuid, RecordingStatus.FAILED.name, false, false, null)
+            callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.FAILED.name, System.currentTimeMillis())
+            return reportMetadataOnlyRecording(rec, deviceUuid, RecordingStatus.FAILED.name, reason)
         }
 
         val stagedUpload = encryptedAudioStorage.stageDecryptedUploadFile(rec)
-            ?: return Result.failure(IllegalStateException("Failed to decrypt local audio staging file for upload."))
+        if (stagedUpload == null) {
+            val reason = "Failed to decrypt local audio staging file for upload."
+            recordingDao.markUploadResult(rec.recordingUuid, RecordingStatus.FAILED.name, false, false, null)
+            callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.FAILED.name, System.currentTimeMillis())
+            return reportMetadataOnlyRecording(rec, deviceUuid, RecordingStatus.FAILED.name, reason)
+        }
 
         return try {
             apiService.initiateRecording(
@@ -686,14 +705,30 @@ class CcmsRepository(
                 uploadedAtUtc = null,
             )
 
-            val auth = apiService.authorizeUpload(
-                recordingUuid = rec.recordingUuid,
-                request = UploadAuthorizeRequest(
-                    fileSizeBytes = stagedUpload.byteSize,
-                    sha256Checksum = stagedUpload.sha256Checksum,
-                    contentType = rec.mimeType,
-                ),
-            )
+            val auth = try {
+                apiService.authorizeUpload(
+                    recordingUuid = rec.recordingUuid,
+                    request = UploadAuthorizeRequest(
+                        fileSizeBytes = stagedUpload.byteSize,
+                        sha256Checksum = stagedUpload.sha256Checksum,
+                        contentType = rec.mimeType,
+                    ),
+                )
+            } catch (ex: HttpException) {
+                if (ex.code() == 409) {
+                    val uploadedAt = System.currentTimeMillis()
+                    recordingDao.markUploadResult(
+                        recordingUuid = rec.recordingUuid,
+                        status = RecordingStatus.VERIFIED.name,
+                        uploadConfirmed = true,
+                        checksumConfirmed = true,
+                        uploadedAtUtc = uploadedAt,
+                    )
+                    callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.VERIFIED.name, uploadedAt)
+                    return Result.success(Unit)
+                }
+                throw ex
+            }
 
             blobUploader.uploadEncryptedFile(
                 uploadUrl = auth.uploadUrl,
@@ -726,9 +761,38 @@ class CcmsRepository(
             callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.VERIFIED.name, uploadedAt)
             Result.success(Unit)
         } catch (ex: Exception) {
-            Result.failure(ex)
+            Result.failure(IllegalStateException(formatReadableNetworkError(ex), ex))
         } finally {
             stagedUpload.uploadFile.delete()
+        }
+    }
+
+    private suspend fun reportMetadataOnlyRecording(
+        rec: RecordingEntity,
+        deviceUuid: String,
+        status: String,
+        failureReason: String?,
+    ): Result<Unit> {
+        return try {
+            apiService.initiateRecording(
+                InitiateRecordingRequest(
+                    recordingUuid = rec.recordingUuid,
+                    callUuid = rec.callUuid,
+                    deviceUuid = deviceUuid,
+                    mimeType = rec.mimeType,
+                    audioSourceUsed = rec.audioSourceUsed,
+                    capabilityState = rec.capabilityState,
+                    durationMs = rec.durationMs,
+                    fileSizeBytes = rec.fileSizeBytes,
+                    sha256Checksum = rec.sha256Checksum,
+                    encryptionAlgorithm = rec.encryptionAlgorithm,
+                    status = status,
+                    failureReason = failureReason,
+                ),
+            )
+            Result.success(Unit)
+        } catch (ex: Exception) {
+            Result.failure(IllegalStateException(formatReadableNetworkError(ex), ex))
         }
     }
 

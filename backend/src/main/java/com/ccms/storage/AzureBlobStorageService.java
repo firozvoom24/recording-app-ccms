@@ -7,11 +7,21 @@ import com.azure.storage.blob.BlobServiceClientBuilder;
 import com.azure.storage.blob.sas.BlobSasPermission;
 import com.azure.storage.blob.sas.BlobServiceSasSignatureValues;
 import com.ccms.config.CcmsProperties;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
-import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
@@ -19,9 +29,19 @@ import java.util.HexFormat;
 @Service
 public class AzureBlobStorageService implements BlobStorageService {
     private final CcmsProperties properties;
+    private final Path localStorageRoot;
 
-    public AzureBlobStorageService(CcmsProperties properties) {
+    public AzureBlobStorageService(
+        CcmsProperties properties,
+        @Value("${ccms.storage.local-dir:./ccms-recordings-storage}") String localDir
+    ) {
         this.properties = properties;
+        this.localStorageRoot = Path.of(localDir).toAbsolutePath().normalize();
+    }
+
+    private boolean isAzureConfigured() {
+        String conn = properties.getAzure().getConnectionString();
+        return conn != null && !conn.isBlank();
     }
 
     private BlobContainerClient containerClient() {
@@ -49,6 +69,21 @@ public class AzureBlobStorageService implements BlobStorageService {
         String blobPath = String.format("%04d/%02d/%s/%s.enc",
             now.getYear(), now.getMonthValue(), deviceUuid, recordingUuid);
 
+        if (!isAzureConfigured()) {
+            long expiresAtUtc = now.plusMinutes(properties.getAzure().getSasExpiryMinutes()).toInstant().toEpochMilli();
+            String sig = signLocalUpload(recordingUuid, blobPath, expiresAtUtc);
+            String uploadUrl = ServletUriComponentsBuilder.fromCurrentContextPath()
+                .path("/api/v1/recordings/")
+                .path(recordingUuid)
+                .path("/blob-upload")
+                .queryParam("blobPath", blobPath)
+                .queryParam("expires", expiresAtUtc)
+                .queryParam("sig", sig)
+                .build()
+                .toUriString();
+            return new SasUploadTicket(uploadUrl, blobPath, expiresAtUtc);
+        }
+
         BlobClient blobClient = containerClient().getBlobClient(blobPath);
         OffsetDateTime expires = now.plusMinutes(properties.getAzure().getSasExpiryMinutes());
         BlobSasPermission permission = new BlobSasPermission()
@@ -62,21 +97,54 @@ public class AzureBlobStorageService implements BlobStorageService {
     }
 
     @Override
+    public void storeSignedUpload(
+        String recordingUuid,
+        String blobPath,
+        long expiresAtUtc,
+        String signature,
+        InputStream content
+    ) {
+        if (System.currentTimeMillis() > expiresAtUtc) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Upload URL expired");
+        }
+        String expected = signLocalUpload(recordingUuid, blobPath, expiresAtUtc);
+        if (signature == null || !MessageDigest.isEqual(
+            expected.getBytes(StandardCharsets.UTF_8),
+            signature.getBytes(StandardCharsets.UTF_8)
+        )) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid upload signature");
+        }
+        Path target = resolveLocalPath(blobPath);
+        try {
+            Files.createDirectories(target.getParent());
+            Files.copy(content, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to write recording blob to local storage", ex);
+        }
+    }
+
+    @Override
     public BlobVerificationResult verifyBlobAndComputeSha256(String blobPath) {
+        if (!isAzureConfigured()) {
+            Path target = resolveLocalPath(blobPath);
+            if (!Files.exists(target)) {
+                return new BlobVerificationResult(false, 0L, null);
+            }
+            try (InputStream in = Files.newInputStream(target)) {
+                long size = Files.size(target);
+                return computeSha256(in, size);
+            } catch (Exception ex) {
+                throw new IllegalStateException("Failed to verify local recording blob checksum", ex);
+            }
+        }
+
         BlobClient blobClient = containerClient().getBlobClient(blobPath);
         if (!Boolean.TRUE.equals(blobClient.exists())) {
             return new BlobVerificationResult(false, 0L, null);
         }
         long size = blobClient.getProperties().getBlobSize();
         try (InputStream in = blobClient.openInputStream()) {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[8192];
-            int read;
-            while ((read = in.read(buf)) != -1) {
-                md.update(buf, 0, read);
-            }
-            String hex = HexFormat.of().formatHex(md.digest());
-            return new BlobVerificationResult(true, size, hex);
+            return computeSha256(in, size);
         } catch (Exception ex) {
             throw new IllegalStateException("Failed to verify Azure blob SHA-256 checksum", ex);
         }
@@ -84,6 +152,18 @@ public class AzureBlobStorageService implements BlobStorageService {
 
     @Override
     public InputStream openBlobStream(String blobPath) {
+        if (!isAzureConfigured()) {
+            Path target = resolveLocalPath(blobPath);
+            if (!Files.exists(target)) {
+                throw new IllegalArgumentException("Recording blob not found in local storage: " + blobPath);
+            }
+            try {
+                return Files.newInputStream(target);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Failed to read recording blob from local storage", ex);
+            }
+        }
+
         BlobClient blobClient = containerClient().getBlobClient(blobPath);
         if (!Boolean.TRUE.equals(blobClient.exists())) {
             throw new IllegalArgumentException("Recording blob not found in storage: " + blobPath);
@@ -94,7 +174,51 @@ public class AzureBlobStorageService implements BlobStorageService {
     @Override
     public void deleteBlob(String blobPath) {
         if (blobPath == null || blobPath.isBlank()) return;
+        if (!isAzureConfigured()) {
+            try {
+                Files.deleteIfExists(resolveLocalPath(blobPath));
+            } catch (IOException ignored) {
+            }
+            return;
+        }
         BlobClient blobClient = containerClient().getBlobClient(blobPath);
         blobClient.deleteIfExists();
+    }
+
+    private BlobVerificationResult computeSha256(InputStream in, long size) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[8192];
+        int read;
+        while ((read = in.read(buf)) != -1) {
+            md.update(buf, 0, read);
+        }
+        String hex = HexFormat.of().formatHex(md.digest());
+        return new BlobVerificationResult(true, size, hex);
+    }
+
+    private Path resolveLocalPath(String blobPath) {
+        if (blobPath == null || blobPath.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Blob path missing");
+        }
+        Path resolved = localStorageRoot.resolve(blobPath).normalize();
+        if (!resolved.startsWith(localStorageRoot)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid blob path");
+        }
+        return resolved;
+    }
+
+    private String signLocalUpload(String recordingUuid, String blobPath, long expiresAtUtc) {
+        try {
+            String secret = properties.getJwt().getSecret();
+            if (secret == null || secret.isBlank()) {
+                secret = "ccms-local-storage-fallback-secret";
+            }
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            String payload = recordingUuid + "|" + blobPath + "|" + expiresAtUtc;
+            return HexFormat.of().formatHex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to sign local upload URL", ex);
+        }
     }
 }

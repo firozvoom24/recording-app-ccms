@@ -56,6 +56,7 @@ fun BackgroundAgentScreen(
     metrics: DashboardMetrics,
     compatibility: DeviceCompatibilityReport,
     monitoringRunning: Boolean,
+    latestSyncError: String?,
     feedback: ActionFeedback,
     onDismissFeedback: () -> Unit,
     onSyncNow: () -> Unit,
@@ -148,6 +149,20 @@ fun BackgroundAgentScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(10.dp),
                         )
+                    }
+
+                    if (metrics.pendingUploads > 0 && !latestSyncError.isNullOrBlank()) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = StatusWarningAmber.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, StatusWarningAmber.copy(alpha = 0.5f)),
+                        ) {
+                            Text(
+                                text = "Last upload sync error: $latestSyncError",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
                     }
 
                     if (!compatibility.isAccessibilityHelperEnabled && !compatibility.hasCaptureAudioOutput) {

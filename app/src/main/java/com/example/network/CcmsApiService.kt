@@ -1,5 +1,6 @@
 package com.example.network
 
+import android.util.Base64
 import com.example.security.TokenManager
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -10,11 +11,12 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.Route
 import okhttp3.logging.HttpLoggingInterceptor
+import org.json.JSONObject
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
@@ -23,6 +25,7 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 import java.io.File
 import java.io.IOException
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -58,6 +61,79 @@ interface CcmsApiService {
     ): CompleteRecordingUploadResponse
 }
 
+class TokenRefresher(
+    private val tokenManager: TokenManager,
+    private val moshi: Moshi,
+) {
+    private val refreshClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    fun isTokenExpiredOrExpiringSoon(jwt: String, leewaySeconds: Long = 60L): Boolean {
+        return try {
+            val parts = jwt.split('.')
+            if (parts.size < 2) return false
+            val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+            val payloadJson = JSONObject(String(payloadBytes, StandardCharsets.UTF_8))
+            val expSec = payloadJson.optLong("exp", -1L)
+            if (expSec <= 0L) return false
+            val nowSec = System.currentTimeMillis() / 1000L
+            nowSec >= (expSec - leewaySeconds)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Synchronized
+    fun ensureValidAccessToken(failedAccessToken: String? = null, forceRefresh: Boolean = false): String? {
+        val currentToken = runBlocking { tokenManager.getAccessToken() }
+        if (!forceRefresh && !currentToken.isNullOrBlank()) {
+            if (failedAccessToken != null && currentToken != failedAccessToken && !isTokenExpiredOrExpiringSoon(currentToken, 15L)) {
+                return currentToken
+            }
+            if (failedAccessToken == null && !isTokenExpiredOrExpiringSoon(currentToken, 60L)) {
+                return currentToken
+            }
+        }
+
+        val refreshToken = runBlocking { tokenManager.getRefreshToken() } ?: return currentToken
+        val deviceUuid = runBlocking { tokenManager.getDeviceUuid() } ?: return currentToken
+        val baseUrl = BackendConfig.API_BASE_URL
+        if (baseUrl.isBlank()) return currentToken
+
+        val bodyJson = moshi.adapter(RefreshTokenRequest::class.java)
+            .toJson(RefreshTokenRequest(refreshToken = refreshToken))
+        val reqBody = bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val refreshReq = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/api/v1/auth/refresh")
+            .header("X-Correlation-ID", UUID.randomUUID().toString())
+            .post(reqBody)
+            .build()
+
+        return try {
+            refreshClient.newCall(refreshReq).execute().use { refreshResp ->
+                if (!refreshResp.isSuccessful) {
+                    return if (forceRefresh) null else currentToken
+                }
+                val raw = refreshResp.body?.string() ?: return if (forceRefresh) null else currentToken
+                val parsed = moshi.adapter(RefreshTokenResponse::class.java).fromJson(raw)
+                    ?: return if (forceRefresh) null else currentToken
+                runBlocking {
+                    tokenManager.saveTokens(
+                        accessToken = parsed.accessToken,
+                        refreshToken = parsed.refreshToken ?: refreshToken,
+                        deviceUuid = deviceUuid,
+                    )
+                }
+                parsed.accessToken
+            }
+        } catch (_: Exception) {
+            if (forceRefresh) null else currentToken
+        }
+    }
+}
+
 class DynamicBaseUrlInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
@@ -83,7 +159,7 @@ class DynamicBaseUrlInterceptor : Interceptor {
 }
 
 class AuthHeaderInterceptor(
-    private val tokenManager: TokenManager,
+    private val tokenRefresher: TokenRefresher,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -92,7 +168,7 @@ class AuthHeaderInterceptor(
         ) {
             return chain.proceed(request)
         }
-        val token = runBlocking { tokenManager.getAccessToken() }
+        val token = tokenRefresher.ensureValidAccessToken(forceRefresh = false)
         val authed = if (!token.isNullOrBlank()) {
             request.newBuilder()
                 .header("Authorization", "Bearer $token")
@@ -105,51 +181,25 @@ class AuthHeaderInterceptor(
 }
 
 class JwtRefreshAuthenticator(
-    private val tokenManager: TokenManager,
-    private val moshi: Moshi,
+    private val tokenRefresher: TokenRefresher,
 ) : Authenticator {
     override fun authenticate(route: Route?, response: Response): Request? {
         if (responseCount(response) >= 2) return null
         if (response.request.url.encodedPath.endsWith("/auth/refresh")) return null
 
-        val refreshToken = runBlocking { tokenManager.getRefreshToken() } ?: return null
-        val deviceUuid = runBlocking { tokenManager.getDeviceUuid() } ?: return null
-        val baseUrl = BackendConfig.API_BASE_URL
-        if (baseUrl.isBlank()) return null
+        val failedToken = response.request.header("Authorization")
+            ?.removePrefix("Bearer ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
-        val refreshClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+        val freshToken = tokenRefresher.ensureValidAccessToken(
+            failedAccessToken = failedToken,
+            forceRefresh = true,
+        ) ?: return null
+
+        return response.request.newBuilder()
+            .header("Authorization", "Bearer $freshToken")
             .build()
-
-        val bodyJson = moshi.adapter(RefreshTokenRequest::class.java)
-            .toJson(RefreshTokenRequest(refreshToken = refreshToken))
-        val reqBody = RequestBody.create("application/json; charset=utf-8".toMediaType(), bodyJson)
-        val refreshReq = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/api/v1/auth/refresh")
-            .post(reqBody)
-            .build()
-
-        return try {
-            refreshClient.newCall(refreshReq).execute().use { refreshResp ->
-                if (!refreshResp.isSuccessful) return null
-                val raw = refreshResp.body?.string() ?: return null
-                val parsed = moshi.adapter(RefreshTokenResponse::class.java).fromJson(raw)
-                    ?: return null
-                runBlocking {
-                    tokenManager.saveTokens(
-                        accessToken = parsed.accessToken,
-                        refreshToken = parsed.refreshToken ?: refreshToken,
-                        deviceUuid = deviceUuid,
-                    )
-                }
-                response.request.newBuilder()
-                    .header("Authorization", "Bearer ${parsed.accessToken}")
-                    .build()
-            }
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun responseCount(response: Response): Int {
@@ -175,9 +225,10 @@ class AzureBlobUploader(
         require(encryptedFile.exists() && encryptedFile.length() > 0L) {
             "Recording file missing for upload"
         }
+        val resolvedUrl = resolveUploadUrl(uploadUrl)
         val body = encryptedFile.asRequestBody(contentType.toMediaType())
         val request = Request.Builder()
-            .url(uploadUrl)
+            .url(resolvedUrl)
             .put(body)
             .header("x-ms-blob-type", "BlockBlob")
             .header("x-ms-meta-sha256", sha256Checksum)
@@ -190,6 +241,22 @@ class AzureBlobUploader(
                 )
             }
         }
+    }
+
+    private fun resolveUploadUrl(rawUrl: String): String {
+        val parsed = rawUrl.toHttpUrlOrNull() ?: return rawUrl
+        if (!parsed.encodedPath.contains("/api/v1/recordings/") ||
+            !parsed.encodedPath.endsWith("/blob-upload")
+        ) {
+            return rawUrl
+        }
+        val base = BackendConfig.API_BASE_URL.toHttpUrlOrNull() ?: return rawUrl
+        return parsed.newBuilder()
+            .scheme(base.scheme)
+            .host(base.host)
+            .port(base.port)
+            .build()
+            .toString()
     }
 }
 
@@ -204,12 +271,13 @@ object NetworkFactory {
             level = HttpLoggingInterceptor.Level.BASIC
             redactHeader("Authorization")
         }
+        val tokenRefresher = TokenRefresher(tokenManager, moshi)
 
         val okHttp = OkHttpClient.Builder()
             .addInterceptor(DynamicBaseUrlInterceptor())
-            .addInterceptor(AuthHeaderInterceptor(tokenManager))
+            .addInterceptor(AuthHeaderInterceptor(tokenRefresher))
             .addInterceptor(logging)
-            .authenticator(JwtRefreshAuthenticator(tokenManager, moshi))
+            .authenticator(JwtRefreshAuthenticator(tokenRefresher))
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

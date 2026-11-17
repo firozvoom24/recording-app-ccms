@@ -74,6 +74,13 @@ class CcmsApplication : Application() {
             if (device?.isEnrolled == true) {
                 val config = container.database.configurationDao().getConfig()
                 container.syncScheduler.schedulePeriodicJobs(config)
+                container.syncScheduler.triggerImmediateHeartbeat()
+                if (container.repository.hasPendingSyncItems()) {
+                    container.syncScheduler.triggerImmediateSync(
+                        wifiOnly = config?.wifiOnlyUpload ?: false,
+                        requireCharging = config?.requireChargingForUpload ?: false,
+                    )
+                }
             }
         }
     }

@@ -33,13 +33,17 @@ fun CcmsApp(
     val metrics by viewModel.metricsState.collectAsStateWithLifecycle()
     val compatibility by viewModel.compatibilityReport.collectAsStateWithLifecycle()
     val monitoringRunning by viewModel.monitoringRunning.collectAsStateWithLifecycle()
+    val latestSyncError by viewModel.latestSyncError.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, device?.isEnrolled) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshDiagnostics()
+                if (device?.isEnrolled == true) {
+                    viewModel.ensureBackgroundAgentRunning()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -93,6 +97,7 @@ fun CcmsApp(
                         metrics = metrics,
                         compatibility = compatibility,
                         monitoringRunning = monitoringRunning,
+                        latestSyncError = latestSyncError,
                         feedback = feedback,
                         onDismissFeedback = viewModel::clearFeedback,
                         onSyncNow = viewModel::triggerSyncNow,

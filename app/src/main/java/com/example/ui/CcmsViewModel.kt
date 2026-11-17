@@ -43,23 +43,34 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
 
     val monitoringRunning: StateFlow<Boolean> = CallMonitorService.isRunning
 
+    val latestSyncError: StateFlow<String?> = repository.latestSyncErrorFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val metricsState: StateFlow<DashboardMetrics> = combine(
-        repository.totalCallsFlow,
-        repository.incomingCallsFlow,
-        repository.outgoingCallsFlow,
-        repository.successfulRecordingsFlow,
-        repository.failedOrBlockedFlow,
-        repository.pendingUploadsFlow,
-        repository.localStorageBytesFlow,
-    ) { values ->
+        combine(
+            repository.totalCallsFlow,
+            repository.incomingCallsFlow,
+            repository.outgoingCallsFlow,
+            repository.successfulRecordingsFlow,
+        ) { total, incoming, outgoing, successful ->
+            listOf(total, incoming, outgoing, successful)
+        },
+        combine(
+            repository.failedOrBlockedFlow,
+            repository.pendingUploadsFlow,
+            repository.localStorageBytesFlow,
+        ) { failed, pending, bytes ->
+            Triple(failed, pending, bytes)
+        },
+    ) { callStats, storageStats ->
         DashboardMetrics(
-            totalCalls = values[0] as Int,
-            incomingCalls = values[1] as Int,
-            outgoingCalls = values[2] as Int,
-            successfulRecordings = values[3] as Int,
-            failedOrBlockedRecordings = values[4] as Int,
-            pendingUploads = values[5] as Int,
-            localStorageBytes = values[6] as Long,
+            totalCalls = callStats[0],
+            incomingCalls = callStats[1],
+            outgoingCalls = callStats[2],
+            successfulRecordings = callStats[3],
+            failedOrBlockedRecordings = storageStats.first,
+            pendingUploads = storageStats.second,
+            localStorageBytes = storageStats.third,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardMetrics())
 
@@ -130,14 +141,23 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
     fun ensureBackgroundAgentRunning() {
         val report = repository.inspectCompatibility()
         _compatibilityReport.value = report
-        syncScheduler.schedulePeriodicJobs(configState.value)
+        val cfg = configState.value
+        syncScheduler.schedulePeriodicJobs(cfg)
 
         val phoneStateGranted = report.permissions.firstOrNull {
             it.permission == Manifest.permission.READ_PHONE_STATE
         }?.granted == true
 
         if (phoneStateGranted) {
-            PhoneStateReceiver.startMonitoringServiceIfPermitted(getApplication())
+            runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(getApplication()) }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (repository.hasPendingSyncItems()) {
+                syncScheduler.triggerImmediateSync(
+                    wifiOnly = cfg?.wifiOnlyUpload ?: false,
+                    requireCharging = cfg?.requireChargingForUpload ?: false,
+                )
+            }
         }
     }
 
