@@ -59,6 +59,19 @@ public class TestBlobStorageConfig {
                 blobs.remove(blobPath);
             }
         }
+
+        @Override
+        public DirectUploadResult storeDirect(String deviceUuid, String recordingUuid, InputStream content) {
+            String blobPath = "test/" + deviceUuid + "/" + recordingUuid + ".enc";
+            try {
+                byte[] data = content.readAllBytes();
+                blobs.put(blobPath, data);
+                byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+                return new DirectUploadResult(blobPath, data.length, HexFormat.of().formatHex(digest));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
     }
 
     @Bean

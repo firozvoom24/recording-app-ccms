@@ -20,12 +20,35 @@ class SyncWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        val repo = (applicationContext as CcmsApplication).container.repository
-        val result = repo.processSyncQueue()
-        return if (result.isSuccess) {
-            Result.success()
-        } else {
-            if (runAttemptCount >= 5) Result.failure() else Result.retry()
+        val container = (applicationContext as CcmsApplication).container
+        val repo = container.repository
+        val cfg = container.database.configurationDao().getConfig()
+        val result = repo.processSyncQueue(ignoreBackoff = false)
+        val stillPending = repo.hasPendingSyncItems()
+        val wifiOnly = cfg?.wifiOnlyUpload ?: false
+        val requireCharging = cfg?.requireChargingForUpload ?: false
+
+        return when {
+            result.isSuccess && !stillPending -> Result.success()
+            result.isSuccess && stillPending -> {
+                container.syncScheduler.scheduleRetryAfterDelay(
+                    delaySeconds = 45L,
+                    wifiOnly = wifiOnly,
+                    requireCharging = requireCharging,
+                )
+                Result.success()
+            }
+            runAttemptCount < 8 -> Result.retry()
+            else -> {
+                if (stillPending) {
+                    container.syncScheduler.scheduleRetryAfterDelay(
+                        delaySeconds = 120L,
+                        wifiOnly = wifiOnly,
+                        requireCharging = requireCharging,
+                    )
+                }
+                Result.success()
+            }
         }
     }
 }
@@ -67,7 +90,30 @@ class SyncScheduler(private val context: Context) {
 
         WorkManager.getInstance(context).enqueueUniqueWork(
             UNIQUE_IMMEDIATE_SYNC,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            ExistingWorkPolicy.REPLACE,
+            request,
+        )
+    }
+
+    fun scheduleRetryAfterDelay(
+        delaySeconds: Long,
+        wifiOnly: Boolean = false,
+        requireCharging: Boolean = false,
+    ) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiresCharging(requireCharging)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setConstraints(constraints)
+            .setInitialDelay(delaySeconds.coerceAtLeast(15L), TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            UNIQUE_IMMEDIATE_SYNC,
+            ExistingWorkPolicy.REPLACE,
             request,
         )
     }
@@ -96,7 +142,6 @@ class SyncScheduler(private val context: Context) {
         val syncConstraints = Constraints.Builder()
             .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
             .setRequiresCharging(requireCharging)
-            .setRequiresBatteryNotLow(true)
             .build()
 
         val periodicSync = PeriodicWorkRequestBuilder<SyncWorker>(intervalMinutes, TimeUnit.MINUTES)

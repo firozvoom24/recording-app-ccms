@@ -31,6 +31,8 @@ public class AzureBlobStorageService implements BlobStorageService {
     private final CcmsProperties properties;
     private final Path localStorageRoot;
 
+    private volatile boolean containerInitialized = false;
+
     public AzureBlobStorageService(
         CcmsProperties properties,
         @Value("${ccms.storage.local-dir:./ccms-recordings-storage}") String localDir
@@ -57,8 +59,15 @@ public class AzureBlobStorageService implements BlobStorageService {
         BlobContainerClient container = serviceClient.getBlobContainerClient(
             properties.getAzure().getContainerName()
         );
-        if (!container.exists()) {
-            container.create();
+        if (!containerInitialized) {
+            synchronized (this) {
+                if (!containerInitialized) {
+                    if (!container.exists()) {
+                        container.create();
+                    }
+                    containerInitialized = true;
+                }
+            }
         }
         return container;
     }
@@ -120,6 +129,61 @@ public class AzureBlobStorageService implements BlobStorageService {
             Files.copy(content, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to write recording blob to local storage", ex);
+        }
+    }
+
+    @Override
+    public DirectUploadResult storeDirect(String deviceUuid, String recordingUuid, InputStream content) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        String blobPath = String.format("%04d/%02d/%s/%s.enc",
+            now.getYear(), now.getMonthValue(), deviceUuid, recordingUuid);
+
+        if (!isAzureConfigured()) {
+            Path target = resolveLocalPath(blobPath);
+            try {
+                Files.createDirectories(target.getParent());
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                long total = 0L;
+                try (var out = Files.newOutputStream(target)) {
+                    byte[] buf = new byte[8192];
+                    int read;
+                    while ((read = content.read(buf)) != -1) {
+                        md.update(buf, 0, read);
+                        out.write(buf, 0, read);
+                        total += read;
+                    }
+                }
+                String hex = HexFormat.of().formatHex(md.digest());
+                return new DirectUploadResult(blobPath, total, hex);
+            } catch (Exception ex) {
+                throw new IllegalStateException("Failed to store recording blob to local storage", ex);
+            }
+        }
+
+        Path tempFile = null;
+        try {
+            tempFile = Files.createTempFile("ccms-upload-", ".tmp");
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            long total = 0L;
+            try (var out = Files.newOutputStream(tempFile)) {
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = content.read(buf)) != -1) {
+                    md.update(buf, 0, read);
+                    out.write(buf, 0, read);
+                    total += read;
+                }
+            }
+            String hex = HexFormat.of().formatHex(md.digest());
+            BlobClient blobClient = containerClient().getBlobClient(blobPath);
+            blobClient.uploadFromFile(tempFile.toAbsolutePath().toString(), true);
+            return new DirectUploadResult(blobPath, total, hex);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to store recording blob to Azure storage", ex);
+        } finally {
+            if (tempFile != null) {
+                try { Files.deleteIfExists(tempFile); } catch (IOException ignored) {}
+            }
         }
     }
 

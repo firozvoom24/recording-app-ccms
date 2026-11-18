@@ -147,6 +147,11 @@ interface SyncQueueDao {
     suspend fun getDueItems(nowUtc: Long): List<SyncQueueEntity>
 
     @Query(
+        "SELECT * FROM sync_queue WHERE status IN ('PENDING', 'RETRY_SCHEDULED', 'FAILED') ORDER BY retry_count ASC, created_at_utc DESC",
+    )
+    suspend fun getAllPendingItems(): List<SyncQueueEntity>
+
+    @Query(
         "UPDATE sync_queue SET status = 'RETRY_SCHEDULED', updated_at_utc = :nowUtc WHERE status = 'IN_PROGRESS' AND updated_at_utc < :staleBeforeUtc",
     )
     suspend fun resetStuckInProgress(staleBeforeUtc: Long, nowUtc: Long)

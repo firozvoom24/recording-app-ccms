@@ -11,6 +11,7 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -21,6 +22,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Path
 import java.io.File
@@ -59,6 +61,14 @@ interface CcmsApiService {
         @Path("id") recordingUuid: String,
         @Body request: CompleteRecordingUploadRequest,
     ): CompleteRecordingUploadResponse
+
+    @POST("api/v1/recordings/{id}/direct-upload")
+    suspend fun directUpload(
+        @Path("id") recordingUuid: String,
+        @Header("X-Content-Sha256") sha256Checksum: String,
+        @Header("X-File-Size-Bytes") fileSizeBytes: Long,
+        @Body audioBody: RequestBody,
+    ): CompleteRecordingUploadResponse
 }
 
 class TokenRefresher(
@@ -88,11 +98,14 @@ class TokenRefresher(
     @Synchronized
     fun ensureValidAccessToken(failedAccessToken: String? = null, forceRefresh: Boolean = false): String? {
         val currentToken = runBlocking { tokenManager.getAccessToken() }
-        if (!forceRefresh && !currentToken.isNullOrBlank()) {
-            if (failedAccessToken != null && currentToken != failedAccessToken && !isTokenExpiredOrExpiringSoon(currentToken, 15L)) {
+        if (!currentToken.isNullOrBlank()) {
+            if (failedAccessToken != null &&
+                currentToken != failedAccessToken &&
+                !isTokenExpiredOrExpiringSoon(currentToken, 15L)
+            ) {
                 return currentToken
             }
-            if (failedAccessToken == null && !isTokenExpiredOrExpiringSoon(currentToken, 60L)) {
+            if (!forceRefresh && !isTokenExpiredOrExpiringSoon(currentToken, 60L)) {
                 return currentToken
             }
         }

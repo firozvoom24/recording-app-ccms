@@ -166,13 +166,26 @@ class CallEventCoordinator(
             val requireCharging = config?.requireChargingForUpload ?: false
             if (!wifiOnly && !requireCharging) {
                 scope.launch {
-                    repository.processSyncQueue()
+                    val firstTry = repository.processSyncQueue(ignoreBackoff = true)
+                    if (firstTry.isFailure || repository.hasPendingSyncItems()) {
+                        // Brief grace retry for VoLTE-to-data radio handoff right after call ends
+                        delay(4_000L)
+                        repository.processSyncQueue(ignoreBackoff = true)
+                    }
+                    if (repository.hasPendingSyncItems()) {
+                        syncScheduler.scheduleRetryAfterDelay(
+                            delaySeconds = 30L,
+                            wifiOnly = false,
+                            requireCharging = false,
+                        )
+                    }
                 }
+            } else {
+                syncScheduler.triggerImmediateSync(
+                    wifiOnly = wifiOnly,
+                    requireCharging = requireCharging,
+                )
             }
-            syncScheduler.triggerImmediateSync(
-                wifiOnly = wifiOnly,
-                requireCharging = requireCharging,
-            )
         }
     }
 

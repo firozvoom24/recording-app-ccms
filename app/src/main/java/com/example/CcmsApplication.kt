@@ -76,10 +76,13 @@ class CcmsApplication : Application() {
                 container.syncScheduler.schedulePeriodicJobs(config)
                 container.syncScheduler.triggerImmediateHeartbeat()
                 if (container.repository.hasPendingSyncItems()) {
-                    container.syncScheduler.triggerImmediateSync(
-                        wifiOnly = config?.wifiOnlyUpload ?: false,
-                        requireCharging = config?.requireChargingForUpload ?: false,
-                    )
+                    val res = container.repository.processSyncQueue(ignoreBackoff = true)
+                    if (res.isFailure || container.repository.hasPendingSyncItems()) {
+                        container.syncScheduler.triggerImmediateSync(
+                            wifiOnly = config?.wifiOnlyUpload ?: false,
+                            requireCharging = config?.requireChargingForUpload ?: false,
+                        )
+                    }
                 }
             }
         }

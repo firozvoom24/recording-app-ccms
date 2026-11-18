@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONObject
 import retrofit2.HttpException
 import java.io.File
@@ -542,7 +544,7 @@ class CcmsRepository(
         }
     }
 
-    suspend fun processSyncQueue(): Result<Int> = syncMutex.withLock {
+    suspend fun processSyncQueue(ignoreBackoff: Boolean = false): Result<Int> = syncMutex.withLock {
         ensureInitialized()
         val device = deviceDao.getDevice()
             ?: return Result.failure(IllegalStateException("Device not initialized"))
@@ -552,7 +554,11 @@ class CcmsRepository(
 
         val now = System.currentTimeMillis()
         syncQueueDao.resetStuckInProgress(staleBeforeUtc = now - 60_000L, nowUtc = now)
-        val dueItems = syncQueueDao.getDueItems(now)
+        val dueItems = if (ignoreBackoff) {
+            syncQueueDao.getAllPendingItems()
+        } else {
+            syncQueueDao.getDueItems(now)
+        }
         var syncedCount = 0
         var failedCount = 0
         var lastErrMsg: String? = null
@@ -673,6 +679,11 @@ class CcmsRepository(
         }
 
         return try {
+            val initialRemoteStatus = if (rec.status == RecordingStatus.UPLOADING.name) {
+                RecordingStatus.UPLOAD_PENDING.name
+            } else {
+                rec.status
+            }
             apiService.initiateRecording(
                 InitiateRecordingRequest(
                     recordingUuid = rec.recordingUuid,
@@ -685,17 +696,9 @@ class CcmsRepository(
                     fileSizeBytes = stagedUpload.byteSize,
                     sha256Checksum = stagedUpload.sha256Checksum,
                     encryptionAlgorithm = "TLS_IN_TRANSIT",
-                    status = rec.status,
+                    status = initialRemoteStatus,
                     failureReason = rec.failureReason,
                 ),
-            )
-
-            recordingDao.markUploadResult(
-                recordingUuid = rec.recordingUuid,
-                status = RecordingStatus.UPLOADING.name,
-                uploadConfirmed = false,
-                checksumConfirmed = false,
-                uploadedAtUtc = null,
             )
 
             val auth = try {
@@ -723,23 +726,70 @@ class CcmsRepository(
                 throw ex
             }
 
-            blobUploader.uploadEncryptedFile(
-                uploadUrl = auth.uploadUrl,
-                encryptedFile = stagedUpload.uploadFile,
-                sha256Checksum = stagedUpload.sha256Checksum,
-                contentType = rec.mimeType,
+            recordingDao.markUploadResult(
+                recordingUuid = rec.recordingUuid,
+                status = RecordingStatus.UPLOADING.name,
+                uploadConfirmed = false,
+                checksumConfirmed = false,
+                uploadedAtUtc = null,
             )
 
-            val completed = apiService.completeUpload(
-                recordingUuid = rec.recordingUuid,
-                request = CompleteRecordingUploadRequest(
+            val isLocalBackendUpload = auth.uploadUrl.contains("/api/v1/recordings/") &&
+                auth.uploadUrl.contains("/blob-upload")
+
+            val completed = if (isLocalBackendUpload) {
+                try {
+                    apiService.directUpload(
+                        recordingUuid = rec.recordingUuid,
+                        sha256Checksum = stagedUpload.sha256Checksum,
+                        fileSizeBytes = stagedUpload.byteSize,
+                        audioBody = stagedUpload.uploadFile.asRequestBody(rec.mimeType.toMediaType()),
+                    )
+                } catch (ex: HttpException) {
+                    if (ex.code() == 404 || ex.code() == 405) {
+                        blobUploader.uploadEncryptedFile(
+                            uploadUrl = auth.uploadUrl,
+                            encryptedFile = stagedUpload.uploadFile,
+                            sha256Checksum = stagedUpload.sha256Checksum,
+                            contentType = rec.mimeType,
+                        )
+                        apiService.completeUpload(
+                            recordingUuid = rec.recordingUuid,
+                            request = CompleteRecordingUploadRequest(
+                                sha256Checksum = stagedUpload.sha256Checksum,
+                                fileSizeBytes = stagedUpload.byteSize,
+                                blobPath = auth.blobPath,
+                            ),
+                        )
+                    } else {
+                        throw ex
+                    }
+                }
+            } else {
+                blobUploader.uploadEncryptedFile(
+                    uploadUrl = auth.uploadUrl,
+                    encryptedFile = stagedUpload.uploadFile,
                     sha256Checksum = stagedUpload.sha256Checksum,
-                    fileSizeBytes = stagedUpload.byteSize,
-                    blobPath = auth.blobPath,
-                ),
-            )
+                    contentType = rec.mimeType,
+                )
+                apiService.completeUpload(
+                    recordingUuid = rec.recordingUuid,
+                    request = CompleteRecordingUploadRequest(
+                        sha256Checksum = stagedUpload.sha256Checksum,
+                        fileSizeBytes = stagedUpload.byteSize,
+                        blobPath = auth.blobPath,
+                    ),
+                )
+            }
 
             if (!completed.checksumVerified) {
+                recordingDao.markUploadResult(
+                    recordingUuid = rec.recordingUuid,
+                    status = RecordingStatus.UPLOAD_PENDING.name,
+                    uploadConfirmed = false,
+                    checksumConfirmed = false,
+                    uploadedAtUtc = null,
+                )
                 return Result.failure(IllegalStateException("Server reported SHA-256 checksum mismatch for ${rec.recordingUuid}"))
             }
 
@@ -754,6 +804,13 @@ class CcmsRepository(
             callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.VERIFIED.name, uploadedAt)
             Result.success(Unit)
         } catch (ex: Exception) {
+            recordingDao.markUploadResult(
+                recordingUuid = rec.recordingUuid,
+                status = RecordingStatus.UPLOAD_PENDING.name,
+                uploadConfirmed = false,
+                checksumConfirmed = false,
+                uploadedAtUtc = null,
+            )
             Result.failure(IllegalStateException(formatReadableNetworkError(ex), ex))
         } finally {
             stagedUpload.uploadFile.delete()

@@ -48,11 +48,14 @@ services:
       DEVICE_ACTIVE_WINDOW_MINUTES: ${DEVICE_ACTIVE_WINDOW_MINUTES:-30}
     ports:
       - "127.0.0.1:8080:8080"
+    volumes:
+      - ccms_recordings_data:/app/ccms-recordings-storage
     networks:
       - ccms-internal
 
 volumes:
   ccms_mysql_data:
+  ccms_recordings_data:
 
 networks:
   ccms-internal:

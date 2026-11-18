@@ -304,6 +304,81 @@ public class CallRecordingService {
         return new ApiDtos.CompleteUploadResponse(recordingUuid, "VERIFIED", true, rec.isLegalHold());
     }
 
+    @Transactional
+    public ApiDtos.CompleteUploadResponse directUpload(
+        String authenticatedDeviceUuid,
+        String recordingUuid,
+        String expectedSha256,
+        Long expectedFileSizeBytes,
+        InputStream content
+    ) {
+        RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
+        if (!authenticatedDeviceUuid.equals(rec.getDeviceUuid())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Recording ownership denied");
+        }
+        if ("VERIFIED".equals(rec.getStatus())) {
+            return new ApiDtos.CompleteUploadResponse(recordingUuid, "VERIFIED", true, rec.isLegalHold());
+        }
+
+        BlobStorageService.DirectUploadResult stored =
+            blobStorageService.storeDirect(authenticatedDeviceUuid, recordingUuid, content);
+        if (stored.sizeBytes() <= 0L) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Uploaded recording payload is empty");
+        }
+
+        boolean shaMatches = expectedSha256 == null || expectedSha256.isBlank()
+            || expectedSha256.trim().equalsIgnoreCase(stored.actualSha256Hex());
+        boolean sizeMatches = expectedFileSizeBytes == null || expectedFileSizeBytes <= 0L
+            || expectedFileSizeBytes == stored.sizeBytes();
+        boolean checksumMatches = shaMatches && sizeMatches;
+
+        RecordingUploadEntity upload = new RecordingUploadEntity();
+        upload.setId(UUID.randomUUID().toString());
+        upload.setRecordingUuid(recordingUuid);
+        upload.setBlobPath(stored.blobPath());
+        upload.setUploadStatus(checksumMatches ? "COMPLETED" : "CHECKSUM_FAILED");
+        upload.setExpectedSha256(
+            (expectedSha256 != null && !expectedSha256.isBlank()) ? expectedSha256.trim() : stored.actualSha256Hex()
+        );
+        upload.setVerifiedSha256(stored.actualSha256Hex());
+        upload.setExpiresAtUtc(System.currentTimeMillis());
+        upload.setCompletedAtUtc(System.currentTimeMillis());
+        uploadRepository.save(upload);
+
+        if (!checksumMatches) {
+            blobStorageService.deleteBlob(stored.blobPath());
+            rec.setStatus("FAILED");
+            rec.setFailureReason("SHA-256 checksum or size mismatch during direct upload");
+            rec.setUpdatedAt(Instant.now());
+            recordingRepository.save(rec);
+            return new ApiDtos.CompleteUploadResponse(recordingUuid, "FAILED", false, rec.isLegalHold());
+        }
+
+        rec.setBlobContainer(properties.getAzure().getContainerName());
+        rec.setBlobPath(stored.blobPath());
+        rec.setStatus("VERIFIED");
+        rec.setFailureReason(null);
+        rec.setSha256Checksum(stored.actualSha256Hex());
+        rec.setFileSizeBytes(stored.sizeBytes());
+        rec.setUpdatedAt(Instant.now());
+        recordingRepository.save(rec);
+
+        callRepository.findById(rec.getCallUuid()).ifPresent(call -> {
+            call.setRecordingStatus("VERIFIED");
+            call.setUpdatedAt(Instant.now());
+            callRepository.save(call);
+        });
+
+        deviceRepository.findByDeviceUuidAndDeletedAtIsNull(authenticatedDeviceUuid).ifPresent(dev -> {
+            dev.setLastSyncUtc(System.currentTimeMillis());
+            deviceRepository.save(dev);
+        });
+
+        auditService.log("DEVICE", authenticatedDeviceUuid, "RECORDING_UPLOAD_VERIFIED", "RECORDING", recordingUuid, null);
+        return new ApiDtos.CompleteUploadResponse(recordingUuid, "VERIFIED", true, rec.isLegalHold());
+    }
+
     public Page<ApiDtos.RecordingSummaryDto> queryRecordings(
         CcmsPrincipal principal,
         String employeeId,

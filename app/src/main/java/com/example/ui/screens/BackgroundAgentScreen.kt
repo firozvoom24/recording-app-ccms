@@ -159,14 +159,19 @@ fun BackgroundAgentScreen(
                         )
                     }
 
-                    if (metrics.pendingUploads > 0 && !latestSyncError.isNullOrBlank()) {
+                    if (metrics.pendingUploads > 0 || !latestSyncError.isNullOrBlank()) {
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = StatusWarningAmber.copy(alpha = 0.12f),
                             border = BorderStroke(1.dp, StatusWarningAmber.copy(alpha = 0.5f)),
                         ) {
+                            val msg = if (!latestSyncError.isNullOrBlank()) {
+                                "Last upload sync error: $latestSyncError"
+                            } else {
+                                "${metrics.pendingUploads} item(s) waiting to upload — tap Sync to upload immediately."
+                            }
                             Text(
-                                text = "Last upload sync error: $latestSyncError",
+                                text = msg,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(10.dp),
                             )

@@ -415,11 +415,12 @@ class CcmsBackendIntegrationTest {
         String reissuedToken = objectMapper.readTree(reissueRes.getResponse().getContentAsString())
             .get("enrollment_token").asText();
 
-        mockMvc.perform(post("/api/v1/devices/enroll")
+        String reissuedDeviceUuid = UUID.randomUUID().toString();
+        MvcResult reEnrollRes = mockMvc.perform(post("/api/v1/devices/enroll")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(Map.of(
                     "enrollment_token", reissuedToken,
-                    "device_uuid", UUID.randomUUID().toString(),
+                    "device_uuid", reissuedDeviceUuid,
                     "device_code", "DEV-ALPHA-01",
                     "manufacturer", "Samsung",
                     "model", "Galaxy A54",
@@ -430,7 +431,10 @@ class CcmsBackendIntegrationTest {
                     "consent_policy_version", "2026.1"
                 ))))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.assigned_employee_name").value("Worker User"));
+            .andExpect(jsonPath("$.assigned_employee_name").value("Worker User"))
+            .andReturn();
+        String reissuedDeviceJwt = objectMapper.readTree(reEnrollRes.getResponse().getContentAsString())
+            .get("access_token").asText();
 
         // Admin deletes worker user and can re-register the same email afterward
         mockMvc.perform(delete("/api/v1/users/" + workerUserId)
@@ -454,5 +458,64 @@ class CcmsBackendIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{}"))
             .andExpect(status().isUnauthorized());
+
+        // 15. Authenticated single-request /direct-upload completes and verifies recording atomically
+        String directCallUuid = UUID.randomUUID().toString();
+        String directRecUuid = UUID.randomUUID().toString();
+        byte[] directPayload = "direct-upload-audio-bytes-998877".getBytes(StandardCharsets.UTF_8);
+        String directSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(directPayload));
+
+        mockMvc.perform(post("/api/v1/calls")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                    Map.entry("call_uuid", directCallUuid),
+                    Map.entry("device_uuid", reissuedDeviceUuid),
+                    Map.entry("phone_number", "+919876543210"),
+                    Map.entry("direction", "OUTGOING"),
+                    Map.entry("call_state", "COMPLETED"),
+                    Map.entry("call_start_utc", now - 20_000),
+                    Map.entry("call_answer_utc", now - 15_000),
+                    Map.entry("call_end_utc", now),
+                    Map.entry("ring_duration_ms", 5_000),
+                    Map.entry("connected_duration_ms", 15_000),
+                    Map.entry("recording_status", "UPLOAD_PENDING"),
+                    Map.entry("recording_uuid", directRecUuid)
+                ))))
+            .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/recordings/initiate")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                    Map.entry("recording_uuid", directRecUuid),
+                    Map.entry("call_uuid", directCallUuid),
+                    Map.entry("device_uuid", reissuedDeviceUuid),
+                    Map.entry("mime_type", "audio/mp4"),
+                    Map.entry("audio_source_used", "ACCESSIBILITY_VOICE_RECOGNITION"),
+                    Map.entry("capability_state", "ACCESSIBILITY_ASSISTED"),
+                    Map.entry("duration_ms", 15_000),
+                    Map.entry("file_size_bytes", directPayload.length),
+                    Map.entry("sha256_checksum", directSha),
+                    Map.entry("encryption_algorithm", "TLS_IN_TRANSIT"),
+                    Map.entry("status", "UPLOAD_PENDING")
+                ))))
+            .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/recordings/" + directRecUuid + "/direct-upload")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .header("X-Content-Sha256", directSha)
+                .header("X-File-Size-Bytes", directPayload.length)
+                .contentType(MediaType.parseMediaType("audio/mp4"))
+                .content(directPayload))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.checksum_verified").value(true))
+            .andExpect(jsonPath("$.status").value("VERIFIED"));
+
+        MvcResult directPlay = mockMvc.perform(get("/api/v1/recordings/" + directRecUuid + "/play")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertThat(directPlay.getResponse().getContentAsByteArray()).isEqualTo(directPayload);
     }
 }

@@ -153,10 +153,13 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             if (repository.hasPendingSyncItems()) {
-                syncScheduler.triggerImmediateSync(
-                    wifiOnly = cfg?.wifiOnlyUpload ?: false,
-                    requireCharging = cfg?.requireChargingForUpload ?: false,
-                )
+                val res = repository.processSyncQueue(ignoreBackoff = true)
+                if (res.isFailure || repository.hasPendingSyncItems()) {
+                    syncScheduler.triggerImmediateSync(
+                        wifiOnly = cfg?.wifiOnlyUpload ?: false,
+                        requireCharging = cfg?.requireChargingForUpload ?: false,
+                    )
+                }
             }
         }
     }
@@ -164,7 +167,7 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
     fun triggerSyncNow() {
         viewModelScope.launch(Dispatchers.IO) {
             _feedback.value = ActionFeedback.Loading("Synchronizing queued data...")
-            val result = repository.processSyncQueue()
+            val result = repository.processSyncQueue(ignoreBackoff = true)
             result.fold(
                 onSuccess = { count ->
                     _feedback.value = ActionFeedback.Success(
@@ -172,6 +175,12 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 },
                 onFailure = { err ->
+                    val cfg = configState.value
+                    syncScheduler.scheduleRetryAfterDelay(
+                        delaySeconds = 30L,
+                        wifiOnly = cfg?.wifiOnlyUpload ?: false,
+                        requireCharging = cfg?.requireChargingForUpload ?: false,
+                    )
                     _feedback.value = ActionFeedback.Error(err.message ?: "Sync failed.")
                 },
             )

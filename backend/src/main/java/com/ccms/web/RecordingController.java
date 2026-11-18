@@ -79,6 +79,26 @@ public class RecordingController {
         return callRecordingService.completeUpload(principal.id(), recordingUuid, req);
     }
 
+    @PostMapping("/{id}/direct-upload")
+    @PreAuthorize("hasRole('DEVICE')")
+    public ApiDtos.CompleteUploadResponse directUpload(
+        @PathVariable("id") String recordingUuid,
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @RequestHeader(value = "X-Content-Sha256", required = false) String sha256Checksum,
+        @RequestHeader(value = "X-File-Size-Bytes", required = false) Long fileSizeBytes,
+        HttpServletRequest request
+    ) throws IOException {
+        try (InputStream in = request.getInputStream()) {
+            return callRecordingService.directUpload(
+                principal.id(),
+                recordingUuid,
+                sha256Checksum,
+                fileSizeBytes,
+                in
+            );
+        }
+    }
+
     @GetMapping
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN','MANAGER','EMPLOYEE')")
     public Page<ApiDtos.RecordingSummaryDto> listRecordings(

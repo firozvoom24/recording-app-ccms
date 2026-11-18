@@ -10,7 +10,7 @@ FROM eclipse-temurin:21-jre-alpine
 RUN addgroup -S ccms && adduser -S ccms -G ccms
 WORKDIR /app
 COPY --from=builder /workspace/build/libs/*.jar /app/ccms-backend.jar
-RUN chown -R ccms:ccms /app
+RUN mkdir -p /app/ccms-recordings-storage && chown -R ccms:ccms /app
 USER ccms
 
 EXPOSE 8080
