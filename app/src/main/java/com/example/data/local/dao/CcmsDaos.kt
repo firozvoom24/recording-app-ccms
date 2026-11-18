@@ -110,6 +110,11 @@ interface RecordingDao {
     )
     suspend fun getEligibleForLocalPurge(cutoffUtc: Long): List<RecordingEntity>
 
+    @Query(
+        "SELECT * FROM recordings WHERE server_upload_confirmed = 0 AND encrypted_file_path IS NOT NULL AND status IN ('UPLOAD_PENDING', 'UPLOADING', 'COMPLETED', 'FAILED') ORDER BY created_at_utc DESC",
+    )
+    suspend fun getUnconfirmedLocalRecordings(): List<RecordingEntity>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfAbsent(recording: RecordingEntity): Long
 
@@ -163,6 +168,11 @@ interface SyncQueueDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun enqueueIfAbsent(item: SyncQueueEntity): Long
+
+    @Query(
+        "UPDATE sync_queue SET status = 'PENDING', next_retry_utc = :nowUtc, updated_at_utc = :nowUtc WHERE entity_type = :entityType AND entity_uuid = :entityUuid AND status = 'COMPLETED'",
+    )
+    suspend fun requeueIfCompleted(entityType: String, entityUuid: String, nowUtc: Long): Int
 
     @Query(
         "UPDATE sync_queue SET status = :status, retry_count = :retryCount, next_retry_utc = :nextRetryUtc, last_error = :lastError, updated_at_utc = :updatedAtUtc WHERE queue_id = :queueId",

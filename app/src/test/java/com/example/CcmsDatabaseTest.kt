@@ -205,4 +205,102 @@ class CcmsDatabaseTest {
         assertEquals(2, db.syncQueueDao().getDueItems(nowUtc = 100_000L).size)
         assertEquals(3, db.syncQueueDao().getAllPendingItems().size)
     }
+
+    @Test
+    fun `unconfirmed local recordings are discoverable and completed queue rows can be requeued`() = runTest {
+        val device = DeviceEntity(
+            deviceUuid = "dev-uuid-rec",
+            deviceCode = "DEV-REC",
+            manufacturer = "Google",
+            model = "Pixel",
+            androidVersion = "16",
+            apiLevel = 36,
+            appVersion = "1.0",
+            assignedEmployeeId = null,
+            assignedEmployeeName = null,
+            enrollmentDateUtc = null,
+            lastHeartbeatUtc = null,
+            lastSyncUtc = null,
+            deviceStatus = "ACTIVE",
+            isEnrolled = true,
+            consentAccepted = true,
+            consentTimestampUtc = 1000L,
+            consentPolicyVersion = "DPDP-CCMS-2026.1",
+        )
+        db.deviceDao().upsertDevice(device)
+
+        val call = CallEntity(
+            callUuid = "call-orphan-1",
+            deviceUuid = "dev-uuid-rec",
+            phoneNumber = "+919800000001",
+            callerNumber = "+919800000001",
+            receiverNumber = null,
+            callerName = null,
+            receiverName = null,
+            direction = CallDirection.INCOMING.name,
+            callState = CallState.COMPLETED.name,
+            callStartUtc = 10_000L,
+            callAnswerUtc = 11_000L,
+            callEndUtc = 20_000L,
+            ringDurationMs = 1_000L,
+            connectedDurationMs = 9_000L,
+            simSlotIndex = 0,
+            recordingStatus = RecordingStatus.UPLOAD_PENDING.name,
+            recordingUuid = "rec-orphan-1",
+            metadataSynced = true,
+            createdAtUtc = 10_000L,
+            updatedAtUtc = 20_000L,
+        )
+        db.callDao().upsertCall(call)
+
+        val orphanRec = RecordingEntity(
+            recordingUuid = "rec-orphan-1",
+            callUuid = "call-orphan-1",
+            encryptedFilePath = "/tmp/fake-orphan.enc",
+            storageYearMonth = "2026/11",
+            mimeType = "audio/mp4",
+            audioSourceUsed = "MIC",
+            capabilityState = RecordingCapabilityState.MIC_FALLBACK.name,
+            durationMs = 9_000L,
+            fileSizeBytes = 12345L,
+            sha256Checksum = "abc123",
+            encryptionAlgorithm = "AES-256-GCM",
+            keyAlias = "ccms_key",
+            status = RecordingStatus.UPLOAD_PENDING.name,
+            failureReason = null,
+            serverUploadConfirmed = false,
+            serverChecksumConfirmed = false,
+            legalHold = false,
+            createdAtUtc = 20_000L,
+            uploadedAtUtc = null,
+            deletedLocallyAtUtc = null,
+        )
+        db.recordingDao().insertIfAbsent(orphanRec)
+
+        val unconfirmed = db.recordingDao().getUnconfirmedLocalRecordings()
+        assertEquals(1, unconfirmed.size)
+        assertEquals("rec-orphan-1", unconfirmed.first().recordingUuid)
+
+        db.syncQueueDao().enqueueIfAbsent(
+            SyncQueueEntity(
+                entityType = SyncEntityType.RECORDING_BLOB.name,
+                entityUuid = "rec-orphan-1",
+                status = SyncStatus.COMPLETED.name,
+                retryCount = 0,
+                nextRetryUtc = 20_000L,
+                lastError = null,
+                createdAtUtc = 20_000L,
+                updatedAtUtc = 20_000L,
+            ),
+        )
+        assertEquals(0, db.syncQueueDao().getAllPendingItems().size)
+
+        val resetRows = db.syncQueueDao().requeueIfCompleted(
+            entityType = SyncEntityType.RECORDING_BLOB.name,
+            entityUuid = "rec-orphan-1",
+            nowUtc = 30_000L,
+        )
+        assertEquals(1, resetRows)
+        assertEquals(1, db.syncQueueDao().getAllPendingItems().size)
+    }
 }

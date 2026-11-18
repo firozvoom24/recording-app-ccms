@@ -83,6 +83,9 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
     private val _feedback = MutableStateFlow<ActionFeedback>(ActionFeedback.Idle)
     val feedback: StateFlow<ActionFeedback> = _feedback.asStateFlow()
 
+    private val _diagnosticReport = MutableStateFlow<String?>(null)
+    val diagnosticReport: StateFlow<String?> = _diagnosticReport.asStateFlow()
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             repository.ensureInitialized()
@@ -186,6 +189,20 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
             )
             refreshDiagnostics()
         }
+    }
+
+    fun runUploadDiagnostics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _feedback.value = ActionFeedback.Loading("Running phone + server upload diagnostics...")
+            val report = runCatching { repository.runLiveUploadDiagnostics() }
+                .getOrElse { err -> "Diagnostics failed: ${err.message ?: err.javaClass.simpleName}" }
+            _diagnosticReport.value = report
+            _feedback.value = ActionFeedback.Idle
+        }
+    }
+
+    fun dismissDiagnosticReport() {
+        _diagnosticReport.value = null
     }
 
     fun stopMonitoringService() {

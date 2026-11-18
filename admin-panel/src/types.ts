@@ -180,3 +180,16 @@ export interface AuditLogRecord {
   detailsJson: string | null;
   createdAt: string;
 }
+
+export interface StorageDiagnostics {
+  storage_mode: string;
+  target: string;
+  ready: boolean;
+  details: string;
+  direct_upload_supported: boolean;
+  upload_pending_count: number;
+  uploading_count: number;
+  verified_count: number;
+  failed_count: number;
+}
+

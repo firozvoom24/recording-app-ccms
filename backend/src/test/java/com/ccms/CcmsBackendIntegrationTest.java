@@ -517,5 +517,17 @@ class CcmsBackendIntegrationTest {
             .andExpect(status().isOk())
             .andReturn();
         assertThat(directPlay.getResponse().getContentAsByteArray()).isEqualTo(directPayload);
+
+        mockMvc.perform(get("/api/v1/admin/storage-diagnostics")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ready").value(true))
+            .andExpect(jsonPath("$.direct_upload_supported").value(true));
+
+        mockMvc.perform(get("/api/v1/recordings/upload-health")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ready").value(true))
+            .andExpect(jsonPath("$.direct_upload_supported").value(true));
     }
 }

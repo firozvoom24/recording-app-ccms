@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
   Download,
   Filter,
   Play,
@@ -11,7 +14,13 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
-import type { DeviceRecord, RecordingFilter, RecordingSummary, UserSummary } from '../types';
+import type {
+  DeviceRecord,
+  RecordingFilter,
+  RecordingSummary,
+  StorageDiagnostics,
+  UserSummary,
+} from '../types';
 
 interface Props {
   isAdmin: boolean;
@@ -76,6 +85,12 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [audioLoading, setAudioLoading] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const previousUrlRef = useRef<string | null>(null);
+
+  // Storage & upload diagnostics state
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagData, setDiagData] = useState<StorageDiagnostics | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
 
   const cleanupAudioUrl = useCallback(() => {
     if (previousUrlRef.current) {
@@ -211,6 +226,27 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
     setPage(0);
   };
 
+  const runStorageDiagnostics = async () => {
+    setDiagOpen(true);
+    setDiagLoading(true);
+    setDiagError(null);
+    try {
+      const result = await apiClient.getStorageDiagnostics();
+      setDiagData(result);
+    } catch (err) {
+      setDiagData(null);
+      if (err instanceof ApiError && err.status === 404) {
+        setDiagError(
+          'Backend at this URL is running an outdated build (404 on /api/v1/admin/storage-diagnostics, missing local storage fallback & /direct-upload). Rebuild and restart the backend Docker container with the latest code.'
+        );
+      } else {
+        setDiagError(err instanceof ApiError ? err.message : 'Failed to inspect backend storage health');
+      }
+    } finally {
+      setDiagLoading(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="card-header" style={{ marginBottom: 0 }}>
@@ -224,7 +260,16 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
               : 'Filter by user, device, direction, phone number, verification status, or date range.'}
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-sm"
+            onClick={() => void runStorageDiagnostics()}
+            disabled={diagLoading}
+            title="Check backend blob storage health and why recordings may be UPLOAD_PENDING"
+          >
+            <Activity size={14} />
+            {diagLoading ? 'Checking...' : 'Storage Diagnostics'}
+          </button>
           <button
             className={`btn btn-sm ${autoRefresh ? 'btn-primary' : ''}`}
             onClick={() => setAutoRefresh((v) => !v)}
@@ -238,6 +283,63 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
           </button>
         </div>
       </div>
+
+      {diagOpen && (
+        <div className="card" style={{ borderColor: diagError ? 'var(--danger)' : diagData?.ready ? 'var(--accent)' : 'var(--warning)' }}>
+          <div className="card-header" style={{ marginBottom: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14 }}>
+              {diagError || (diagData && !diagData.ready) ? (
+                <AlertTriangle size={16} color="var(--warning)" />
+              ) : (
+                <CheckCircle2 size={16} color="var(--success)" />
+              )}
+              Backend Upload & Storage Diagnostics
+            </div>
+            <button className="btn btn-sm" onClick={() => setDiagOpen(false)}>
+              <X size={13} />
+              Close
+            </button>
+          </div>
+
+          {diagLoading && <div className="muted">Inspecting backend storage mode & recording queue...</div>}
+
+          {diagError && (
+            <div className="alert alert-error" style={{ marginBottom: 0 }}>
+              {diagError}
+            </div>
+          )}
+
+          {diagData && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className={diagData.ready ? 'badge badge-green' : 'badge badge-rose'}>
+                  {diagData.ready ? 'STORAGE READY' : 'STORAGE NOT READY'}
+                </span>
+                <span className="badge badge-cyan">MODE: {diagData.storage_mode}</span>
+                <span className="badge badge-cyan">
+                  DIRECT UPLOAD: {diagData.direct_upload_supported ? 'SUPPORTED' : 'UNSUPPORTED'}
+                </span>
+              </div>
+              <div style={{ fontSize: 13 }}>
+                <span className="muted">Target: </span>
+                <span className="mono">{diagData.target}</span>
+              </div>
+              <div style={{ fontSize: 13 }}>{diagData.details}</div>
+              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }} className="muted">
+                <span>VERIFIED: <strong>{diagData.verified_count}</strong></span>
+                <span>UPLOAD_PENDING: <strong>{diagData.upload_pending_count}</strong></span>
+                <span>UPLOADING: <strong>{diagData.uploading_count}</strong></span>
+                <span>FAILED/NOT_AVAILABLE: <strong>{diagData.failed_count}</strong></span>
+              </div>
+              {diagData.ready && diagData.upload_pending_count > 0 && (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Backend storage is ready. If older rows stay UPLOAD_PENDING, open the phone app and tap Upload Diagnostics or Sync (note: if the phone app was uninstalled/reinstalled before upload completed, old local audio files were wiped; place a new test call to verify).
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Filters */}
       <div className="card">

@@ -43,7 +43,19 @@ public class AzureBlobStorageService implements BlobStorageService {
 
     private boolean isAzureConfigured() {
         String conn = properties.getAzure().getConnectionString();
-        return conn != null && !conn.isBlank();
+        if (conn == null || conn.isBlank()) {
+            return false;
+        }
+        String trimmed = conn.trim();
+        if (trimmed.contains("REPLACE_ACCOUNT") ||
+            trimmed.contains("REPLACE_KEY") ||
+            trimmed.contains("your_") ||
+            trimmed.startsWith("<")
+        ) {
+            return false;
+        }
+        return trimmed.contains("AccountName=") &&
+            (trimmed.contains("AccountKey=") || trimmed.contains("SharedAccessSignature="));
     }
 
     private BlobContainerClient containerClient() {
@@ -233,6 +245,54 @@ public class AzureBlobStorageService implements BlobStorageService {
             throw new IllegalArgumentException("Recording blob not found in storage: " + blobPath);
         }
         return blobClient.openInputStream();
+    }
+
+    @Override
+    public StorageHealthReport inspectStorageHealth() {
+        if (!isAzureConfigured()) {
+            try {
+                Files.createDirectories(localStorageRoot);
+                boolean writable = Files.isWritable(localStorageRoot);
+                if (!writable) {
+                    return new StorageHealthReport(
+                        "LOCAL_DISK",
+                        localStorageRoot.toString(),
+                        false,
+                        "Local storage directory exists but is not writable by backend process"
+                    );
+                }
+                return new StorageHealthReport(
+                    "LOCAL_DISK",
+                    localStorageRoot.toString(),
+                    true,
+                    "Local persistent disk storage is ready and writable"
+                );
+            } catch (Exception ex) {
+                return new StorageHealthReport(
+                    "LOCAL_DISK",
+                    localStorageRoot.toString(),
+                    false,
+                    "Failed to initialize local storage directory: " + ex.getMessage()
+                );
+            }
+        }
+        String containerName = properties.getAzure().getContainerName();
+        try {
+            containerClient();
+            return new StorageHealthReport(
+                "AZURE_BLOB",
+                containerName,
+                true,
+                "Connected to Azure Blob container '" + containerName + "'"
+            );
+        } catch (Exception ex) {
+            return new StorageHealthReport(
+                "AZURE_BLOB",
+                containerName,
+                false,
+                "Azure Blob connection failed: " + ex.getMessage()
+            );
+        }
     }
 
     @Override

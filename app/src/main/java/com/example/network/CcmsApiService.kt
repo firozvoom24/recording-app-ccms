@@ -69,6 +69,9 @@ interface CcmsApiService {
         @Header("X-File-Size-Bytes") fileSizeBytes: Long,
         @Body audioBody: RequestBody,
     ): CompleteRecordingUploadResponse
+
+    @GET("api/v1/recordings/upload-health")
+    suspend fun checkUploadHealth(): UploadHealthResponse
 }
 
 class TokenRefresher(

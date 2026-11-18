@@ -36,6 +36,19 @@ public class RecordingController {
         this.blobStorageService = blobStorageService;
     }
 
+    @GetMapping("/upload-health")
+    @PreAuthorize("hasRole('DEVICE')")
+    public java.util.Map<String, Object> uploadHealth() {
+        BlobStorageService.StorageHealthReport health = blobStorageService.inspectStorageHealth();
+        return java.util.Map.of(
+            "storage_mode", health.mode(),
+            "target", health.target(),
+            "ready", health.ready(),
+            "details", health.details(),
+            "direct_upload_supported", true
+        );
+    }
+
     @PostMapping("/initiate")
     @PreAuthorize("hasRole('DEVICE')")
     public ApiDtos.InitiateRecordingResponse initiate(

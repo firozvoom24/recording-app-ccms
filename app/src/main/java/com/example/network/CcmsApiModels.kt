@@ -154,3 +154,13 @@ data class CompleteRecordingUploadResponse(
     @Json(name = "checksum_verified") val checksumVerified: Boolean,
     @Json(name = "legal_hold") val legalHold: Boolean = false,
 )
+
+@JsonClass(generateAdapter = true)
+data class UploadHealthResponse(
+    @Json(name = "storage_mode") val storageMode: String,
+    val target: String,
+    val ready: Boolean,
+    val details: String,
+    @Json(name = "direct_upload_supported") val directUploadSupported: Boolean = false,
+)
+

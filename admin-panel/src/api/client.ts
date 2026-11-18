@@ -12,6 +12,7 @@ import type {
   PageResponse,
   RecordingFilter,
   RecordingSummary,
+  StorageDiagnostics,
   UpdateUserPayload,
   UserSummary,
 } from '../types';
@@ -161,6 +162,10 @@ class CcmsAdminApiClient {
 
   getDashboard(): Promise<DashboardSummary> {
     return this.request<DashboardSummary>('/api/v1/admin/dashboard');
+  }
+
+  getStorageDiagnostics(): Promise<StorageDiagnostics> {
+    return this.request<StorageDiagnostics>('/api/v1/admin/storage-diagnostics');
   }
 
   listUsers(): Promise<UserSummary[]> {

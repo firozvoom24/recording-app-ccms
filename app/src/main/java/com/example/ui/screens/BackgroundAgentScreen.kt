@@ -57,9 +57,12 @@ fun BackgroundAgentScreen(
     compatibility: DeviceCompatibilityReport,
     monitoringRunning: Boolean,
     latestSyncError: String?,
+    diagnosticReport: String?,
     feedback: ActionFeedback,
     onDismissFeedback: () -> Unit,
     onSyncNow: () -> Unit,
+    onRunUploadDiagnostics: () -> Unit,
+    onDismissDiagnosticReport: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -271,6 +274,17 @@ fun BackgroundAgentScreen(
                             Text("Device Status")
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = onRunUploadDiagnostics,
+                        enabled = feedback !is ActionFeedback.Loading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("upload_diagnostics_button"),
+                    ) {
+                        Text("Run Upload Diagnostics (Phone + Server)")
+                    }
                 }
             }
         }
@@ -288,6 +302,26 @@ fun BackgroundAgentScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showCompatibilityDialog = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
+    if (diagnosticReport != null) {
+        AlertDialog(
+            onDismissRequest = onDismissDiagnosticReport,
+            title = { Text("Upload Diagnostics") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = diagnosticReport,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissDiagnosticReport) {
                     Text("Close")
                 }
             },

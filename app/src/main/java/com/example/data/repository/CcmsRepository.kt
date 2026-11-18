@@ -91,7 +91,8 @@ class CcmsRepository(
     val localStorageBytesFlow: Flow<Long> = recordingDao.observeLocalStorageBytes()
     val latestSyncErrorFlow: Flow<String?> = syncQueueDao.observeLatestSyncError()
 
-    suspend fun hasPendingSyncItems(): Boolean = syncQueueDao.getPendingCount() > 0
+    suspend fun hasPendingSyncItems(): Boolean =
+        syncQueueDao.getPendingCount() > 0 || recordingDao.getUnconfirmedLocalRecordings().isNotEmpty()
 
     suspend fun ensureInitialized() {
         val now = System.currentTimeMillis()
@@ -553,6 +554,7 @@ class CcmsRepository(
         }
 
         val now = System.currentTimeMillis()
+        reconcileUnconfirmedLocalRecordings(now)
         syncQueueDao.resetStuckInProgress(staleBeforeUtc = now - 60_000L, nowUtc = now)
         val dueItems = if (ignoreBackoff) {
             syncQueueDao.getAllPendingItems()
@@ -919,6 +921,138 @@ class CcmsRepository(
     fun getActualEncryptedFolderBytes(): Long = encryptedAudioStorage.calculateTotalLocalBytes()
 
     fun clearLocalEncryptedCacheOnly(): Int = encryptedAudioStorage.purgeAllLocalEncryptedFiles()
+
+    private suspend fun reconcileUnconfirmedLocalRecordings(nowUtc: Long) {
+        val unconfirmed = recordingDao.getUnconfirmedLocalRecordings()
+        for (rec in unconfirmed) {
+            val filePath = rec.encryptedFilePath ?: continue
+            val encFile = File(filePath)
+            if (!encFile.exists() || encFile.length() == 0L) continue
+
+            val parentCall = callDao.getCallByUuid(rec.callUuid)
+            if (parentCall != null && !parentCall.metadataSynced) {
+                val resetMeta = syncQueueDao.requeueIfCompleted(
+                    entityType = SyncEntityType.CALL_METADATA.name,
+                    entityUuid = parentCall.callUuid,
+                    nowUtc = nowUtc,
+                )
+                if (resetMeta == 0) {
+                    syncQueueDao.enqueueIfAbsent(
+                        SyncQueueEntity(
+                            entityType = SyncEntityType.CALL_METADATA.name,
+                            entityUuid = parentCall.callUuid,
+                            status = SyncStatus.PENDING.name,
+                            retryCount = 0,
+                            nextRetryUtc = nowUtc,
+                            lastError = null,
+                            createdAtUtc = nowUtc,
+                            updatedAtUtc = nowUtc,
+                        ),
+                    )
+                }
+            }
+
+            val resetRec = syncQueueDao.requeueIfCompleted(
+                entityType = SyncEntityType.RECORDING_BLOB.name,
+                entityUuid = rec.recordingUuid,
+                nowUtc = nowUtc,
+            )
+            if (resetRec == 0) {
+                syncQueueDao.enqueueIfAbsent(
+                    SyncQueueEntity(
+                        entityType = SyncEntityType.RECORDING_BLOB.name,
+                        entityUuid = rec.recordingUuid,
+                        status = SyncStatus.PENDING.name,
+                        retryCount = 0,
+                        nextRetryUtc = nowUtc,
+                        lastError = null,
+                        createdAtUtc = nowUtc,
+                        updatedAtUtc = nowUtc,
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun runLiveUploadDiagnostics(): String {
+        ensureInitialized()
+        val device = deviceDao.getDevice()
+        val sb = StringBuilder()
+        sb.appendLine("1) Device & Server")
+        sb.appendLine("- API URL: ${BackendConfig.API_BASE_URL}")
+        sb.appendLine("- Device Code: ${device?.deviceCode ?: "Unknown"}")
+        sb.appendLine("- Device UUID: ${device?.deviceUuid ?: "Unknown"}")
+        sb.appendLine("- Enrolled: ${device?.isEnrolled == true} (${device?.deviceStatus ?: "UNENROLLED"})")
+        sb.appendLine()
+
+        val unconfirmed = recordingDao.getUnconfirmedLocalRecordings()
+        val pendingQueue = syncQueueDao.getAllPendingItems()
+        sb.appendLine("2) Phone Local Queue & Audio Files")
+        sb.appendLine("- Unconfirmed local recordings: ${unconfirmed.size}")
+        unconfirmed.take(5).forEach { rec ->
+            val path = rec.encryptedFilePath
+            val file = path?.let(::File)
+            val exists = file?.exists() == true
+            val size = file?.length() ?: 0L
+            val intact = if (exists) encryptedAudioStorage.verifyIntegrity(rec) else false
+            sb.appendLine(
+                "  * ${rec.recordingUuid.take(8)} | ${rec.status} | fileExists=$exists (${size}B) | decryptOk=$intact",
+            )
+        }
+        sb.appendLine("- Pending sync_queue items: ${pendingQueue.size}")
+        pendingQueue.take(5).forEach { item ->
+            sb.appendLine(
+                "  * ${item.entityType} (${item.entityUuid.take(8)}) | ${item.status} | retries=${item.retryCount} | err=${item.lastError ?: "none"}",
+            )
+        }
+        sb.appendLine()
+
+        if (device?.isEnrolled != true) {
+            sb.appendLine("3) Server Check: SKIPPED (Device is not enrolled)")
+            return sb.toString().trim()
+        }
+
+        sb.appendLine("3) Server Auth Check (/api/v1/devices/config)")
+        try {
+            val cfg = apiService.fetchDeviceConfig()
+            sb.appendLine("- Auth OK (deviceActive=${cfg.deviceActive}, policy=${cfg.recordingEligibilityPolicy})")
+        } catch (ex: HttpException) {
+            val code = ex.code()
+            val detail = formatReadableNetworkError(ex)
+            if (code == 401 || code == 403) {
+                sb.appendLine("- FAILED ($detail): Token invalid/revoked — re-issue enrollment token in Admin Panel and re-enroll.")
+            } else {
+                sb.appendLine("- FAILED ($detail)")
+            }
+        } catch (ex: Exception) {
+            sb.appendLine("- NETWORK ERROR: ${formatReadableNetworkError(ex)}")
+        }
+        sb.appendLine()
+
+        sb.appendLine("4) Server Upload Health (/api/v1/recordings/upload-health)")
+        try {
+            val health = apiService.checkUploadHealth()
+            sb.appendLine("- Mode: ${health.storageMode}")
+            sb.appendLine("- Ready: ${health.ready}")
+            sb.appendLine("- Direct Upload: ${health.directUploadSupported}")
+            sb.appendLine("- Target: ${health.target}")
+            sb.appendLine("- Details: ${health.details}")
+        } catch (ex: HttpException) {
+            val code = ex.code()
+            val detail = formatReadableNetworkError(ex)
+            when (code) {
+                404 -> sb.appendLine(
+                    "- OUTDATED BACKEND (HTTP 404): Server at ${BackendConfig.API_BASE_URL} does NOT have the updated backend build yet (missing /upload-health, /direct-upload, and local disk fallback). Rebuild & restart the backend container.",
+                )
+                401, 403 -> sb.appendLine("- AUTH ERROR ($detail): Re-enroll device with a fresh token.")
+                else -> sb.appendLine("- SERVER ERROR ($detail)")
+            }
+        } catch (ex: Exception) {
+            sb.appendLine("- NETWORK ERROR: ${formatReadableNetworkError(ex)}")
+        }
+
+        return sb.toString().trim()
+    }
 
     private fun formatYearMonth(timestampUtcMs: Long): String {
         val sdf = SimpleDateFormat("yyyy/MM", Locale.US).apply {
