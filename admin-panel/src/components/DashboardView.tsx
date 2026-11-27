@@ -42,7 +42,7 @@ export const DashboardView: React.FC = () => {
       <div className="card-header" style={{ marginBottom: 0 }}>
         <div>
           <h2 className="card-title" style={{ fontSize: 18 }}>Operations Overview</h2>
-          <div className="muted">Live telemetry from MySQL and Azure Blob verification state</div>
+          <div className="muted">Live telemetry from MySQL and local disk recording verification state</div>
         </div>
         <button className="btn" onClick={load} disabled={loading}>
           <RefreshCw size={14} />

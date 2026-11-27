@@ -123,7 +123,7 @@ class EncryptedAudioStorage(
 
     /**
      * Decrypts the local Keystore-protected .enc file into a temporary staging file in cacheDir
-     * for TLS-encrypted upload to Azure Blob Storage so browser playback in Admin Panel works.
+     * for TLS-encrypted upload to the backend server storage so browser playback in Admin Panel works.
      * Caller must delete [PreparedUploadAudio.uploadFile] in a finally block.
      */
     fun stageDecryptedUploadFile(recording: RecordingEntity): PreparedUploadAudio? =

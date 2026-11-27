@@ -220,11 +220,14 @@ public class CallRecordingService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Recording already verified");
         }
 
+        BlobStorageService.StorageHealthReport health = blobStorageService.inspectStorageHealth();
+        if (!health.ready()) {
+            throw new IllegalStateException("Local recording storage is not ready: " + health.details());
+        }
+
         BlobStorageService.SasUploadTicket ticket =
             blobStorageService.generateWriteOnlyUploadSas(authenticatedDeviceUuid, recordingUuid);
 
-        rec.setBlobContainer(properties.getAzure().getContainerName());
-        rec.setBlobPath(ticket.blobPath());
         rec.setStatus("UPLOADING");
         rec.setUpdatedAt(Instant.now());
         recordingRepository.save(rec);
@@ -283,7 +286,10 @@ public class CallRecordingService {
             return new ApiDtos.CompleteUploadResponse(recordingUuid, "FAILED", false, rec.isLegalHold());
         }
 
+        rec.setBlobContainer(properties.getStorage().getContainerLabel());
+        rec.setBlobPath(blobPath);
         rec.setStatus("VERIFIED");
+        rec.setFailureReason(null);
         rec.setSha256Checksum(verified.actualSha256Hex());
         rec.setFileSizeBytes(verified.sizeBytes());
         rec.setUpdatedAt(Instant.now());
@@ -355,7 +361,7 @@ public class CallRecordingService {
             return new ApiDtos.CompleteUploadResponse(recordingUuid, "FAILED", false, rec.isLegalHold());
         }
 
-        rec.setBlobContainer(properties.getAzure().getContainerName());
+        rec.setBlobContainer(properties.getStorage().getContainerLabel());
         rec.setBlobPath(stored.blobPath());
         rec.setStatus("VERIFIED");
         rec.setFailureReason(null);
@@ -514,6 +520,11 @@ public class CallRecordingService {
             ? firstNonBlank(call.getReceiverName(), isOutgoing ? null : empName)
             : null;
 
+        boolean hasVerifiedStatus = "VERIFIED".equalsIgnoreCase(rec.getStatus())
+            || "COMPLETED".equalsIgnoreCase(rec.getStatus())
+            || "UPLOADED".equalsIgnoreCase(rec.getStatus());
+        boolean hasAudioBlob = hasVerifiedStatus && blobStorageService.existsInStorage(rec.getBlobPath());
+
         return new ApiDtos.RecordingSummaryDto(
             rec.getRecordingUuid(),
             rec.getCallUuid(),
@@ -542,7 +553,7 @@ public class CallRecordingService {
             rec.getStatus(),
             rec.getFailureReason(),
             rec.isLegalHold(),
-            rec.getBlobPath() != null && !rec.getBlobPath().isBlank(),
+            hasAudioBlob,
             rec.getCreatedAt() != null ? rec.getCreatedAt().toString() : null
         );
     }
@@ -568,8 +579,11 @@ public class CallRecordingService {
 
     public InputStream openPlaybackStream(String recordingUuid, CcmsPrincipal principal) {
         RecordingEntity rec = getRecordingAuthorized(recordingUuid, principal);
-        if (rec.getBlobPath() == null || rec.getBlobPath().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No audio blob uploaded for this recording");
+        if (rec.getBlobPath() == null || rec.getBlobPath().isBlank() || !blobStorageService.existsInStorage(rec.getBlobPath())) {
+            throw new ResponseStatusException(
+                HttpStatus.NOT_FOUND,
+                "Audio file is not stored on server yet (status: " + rec.getStatus() + ")"
+            );
         }
         auditService.log("USER", principal.id(), "RECORDING_PLAYED", "RECORDING", recordingUuid, null);
         return blobStorageService.openBlobStream(rec.getBlobPath());

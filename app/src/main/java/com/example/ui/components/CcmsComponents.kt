@@ -56,6 +56,8 @@ fun StatusPill(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = color,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }

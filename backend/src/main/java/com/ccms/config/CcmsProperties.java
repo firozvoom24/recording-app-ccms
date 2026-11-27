@@ -5,15 +5,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "ccms")
 public class CcmsProperties {
     private Jwt jwt = new Jwt();
-    private Azure azure = new Azure();
+    private Storage storage = new Storage();
     private Bootstrap bootstrap = new Bootstrap();
     private Device device = new Device();
     private Cors cors = new Cors();
 
     public Jwt getJwt() { return jwt; }
     public void setJwt(Jwt jwt) { this.jwt = jwt; }
-    public Azure getAzure() { return azure; }
-    public void setAzure(Azure azure) { this.azure = azure; }
+    public Storage getStorage() { return storage; }
+    public void setStorage(Storage storage) { this.storage = storage; }
     public Bootstrap getBootstrap() { return bootstrap; }
     public void setBootstrap(Bootstrap bootstrap) { this.bootstrap = bootstrap; }
     public Device getDevice() { return device; }
@@ -34,17 +34,17 @@ public class CcmsProperties {
         public void setRefreshTokenTtlSeconds(long v) { this.refreshTokenTtlSeconds = v; }
     }
 
-    public static class Azure {
-        private String connectionString = "";
-        private String containerName = "ccms-recordings";
-        private long sasExpiryMinutes = 15;
+    public static class Storage {
+        private String localDir = "./ccms-recordings-storage";
+        private String containerLabel = "local-disk";
+        private long signedUploadTtlMinutes = 15;
 
-        public String getConnectionString() { return connectionString; }
-        public void setConnectionString(String v) { this.connectionString = v; }
-        public String getContainerName() { return containerName; }
-        public void setContainerName(String v) { this.containerName = v; }
-        public long getSasExpiryMinutes() { return sasExpiryMinutes; }
-        public void setSasExpiryMinutes(long v) { this.sasExpiryMinutes = v; }
+        public String getLocalDir() { return localDir; }
+        public void setLocalDir(String localDir) { this.localDir = localDir; }
+        public String getContainerLabel() { return containerLabel; }
+        public void setContainerLabel(String containerLabel) { this.containerLabel = containerLabel; }
+        public long getSignedUploadTtlMinutes() { return signedUploadTtlMinutes; }
+        public void setSignedUploadTtlMinutes(long signedUploadTtlMinutes) { this.signedUploadTtlMinutes = signedUploadTtlMinutes; }
     }
 
     public static class Bootstrap {

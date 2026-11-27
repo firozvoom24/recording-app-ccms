@@ -219,6 +219,17 @@ class CcmsBackendIntegrationTest {
         String blobPath = objectMapper.readTree(authUpRes.getResponse().getContentAsString())
             .get("blob_path").asText();
 
+        mockMvc.perform(get("/api/v1/recordings")
+                .param("employeeId", employeeId)
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.content[0].status").value("UPLOADING"))
+            .andExpect(jsonPath("$.content[0].has_audio_blob").value(false));
+
+        mockMvc.perform(get("/api/v1/recordings/" + recUuid + "/play")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isNotFound());
+
         testBlobStorage.putBlobBytes(blobPath, payload);
 
         // Wrong checksum must fail verification

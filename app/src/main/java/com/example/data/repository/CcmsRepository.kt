@@ -14,7 +14,6 @@ import com.example.data.local.entity.RecordingStatus
 import com.example.data.local.entity.SyncEntityType
 import com.example.data.local.entity.SyncQueueEntity
 import com.example.data.local.entity.SyncStatus
-import com.example.network.AzureBlobUploader
 import com.example.network.BackendConfig
 import com.example.network.CcmsApiService
 import com.example.network.CompleteRecordingUploadRequest
@@ -24,6 +23,7 @@ import com.example.network.DeviceHealthCollector
 import com.example.network.DeviceHealthSnapshot
 import com.example.network.EnrollDeviceRequest
 import com.example.network.InitiateRecordingRequest
+import com.example.network.LocalBlobUploader
 import com.example.network.UploadAuthorizeRequest
 import com.example.recording.DeviceCompatibilityInspector
 import com.example.recording.DeviceCompatibilityReport
@@ -63,7 +63,7 @@ class CcmsRepository(
     private val database: CcmsDatabase,
     private val tokenManager: TokenManager,
     private val apiService: CcmsApiService,
-    private val blobUploader: AzureBlobUploader,
+    private val blobUploader: LocalBlobUploader,
     private val encryptedAudioStorage: EncryptedAudioStorage,
     private val healthCollector: DeviceHealthCollector,
     private val compatibilityInspector: DeviceCompatibilityInspector,
@@ -703,31 +703,6 @@ class CcmsRepository(
                 ),
             )
 
-            val auth = try {
-                apiService.authorizeUpload(
-                    recordingUuid = rec.recordingUuid,
-                    request = UploadAuthorizeRequest(
-                        fileSizeBytes = stagedUpload.byteSize,
-                        sha256Checksum = stagedUpload.sha256Checksum,
-                        contentType = rec.mimeType,
-                    ),
-                )
-            } catch (ex: HttpException) {
-                if (ex.code() == 409) {
-                    val uploadedAt = System.currentTimeMillis()
-                    recordingDao.markUploadResult(
-                        recordingUuid = rec.recordingUuid,
-                        status = RecordingStatus.VERIFIED.name,
-                        uploadConfirmed = true,
-                        checksumConfirmed = true,
-                        uploadedAtUtc = uploadedAt,
-                    )
-                    callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.VERIFIED.name, uploadedAt)
-                    return Result.success(Unit)
-                }
-                throw ex
-            }
-
             recordingDao.markUploadResult(
                 recordingUuid = rec.recordingUuid,
                 status = RecordingStatus.UPLOADING.name,
@@ -736,52 +711,39 @@ class CcmsRepository(
                 uploadedAtUtc = null,
             )
 
-            val isLocalBackendUpload = auth.uploadUrl.contains("/api/v1/recordings/") &&
-                auth.uploadUrl.contains("/blob-upload")
-
-            val completed = if (isLocalBackendUpload) {
-                try {
-                    apiService.directUpload(
+            val completed = try {
+                apiService.directUpload(
+                    recordingUuid = rec.recordingUuid,
+                    sha256Checksum = stagedUpload.sha256Checksum,
+                    fileSizeBytes = stagedUpload.byteSize,
+                    audioBody = stagedUpload.uploadFile.asRequestBody(rec.mimeType.toMediaType()),
+                )
+            } catch (ex: HttpException) {
+                if (ex.code() == 404 || ex.code() == 405) {
+                    val auth = apiService.authorizeUpload(
                         recordingUuid = rec.recordingUuid,
-                        sha256Checksum = stagedUpload.sha256Checksum,
-                        fileSizeBytes = stagedUpload.byteSize,
-                        audioBody = stagedUpload.uploadFile.asRequestBody(rec.mimeType.toMediaType()),
-                    )
-                } catch (ex: HttpException) {
-                    if (ex.code() == 404 || ex.code() == 405) {
-                        blobUploader.uploadEncryptedFile(
-                            uploadUrl = auth.uploadUrl,
-                            encryptedFile = stagedUpload.uploadFile,
+                        request = UploadAuthorizeRequest(
+                            fileSizeBytes = stagedUpload.byteSize,
                             sha256Checksum = stagedUpload.sha256Checksum,
                             contentType = rec.mimeType,
-                        )
-                        apiService.completeUpload(
-                            recordingUuid = rec.recordingUuid,
-                            request = CompleteRecordingUploadRequest(
-                                sha256Checksum = stagedUpload.sha256Checksum,
-                                fileSizeBytes = stagedUpload.byteSize,
-                                blobPath = auth.blobPath,
-                            ),
-                        )
-                    } else {
-                        throw ex
-                    }
+                        ),
+                    )
+                    blobUploader.uploadEncryptedFile(
+                        uploadUrl = auth.uploadUrl,
+                        encryptedFile = stagedUpload.uploadFile,
+                        contentType = rec.mimeType,
+                    )
+                    apiService.completeUpload(
+                        recordingUuid = rec.recordingUuid,
+                        request = CompleteRecordingUploadRequest(
+                            sha256Checksum = stagedUpload.sha256Checksum,
+                            fileSizeBytes = stagedUpload.byteSize,
+                            blobPath = auth.blobPath,
+                        ),
+                    )
+                } else {
+                    throw ex
                 }
-            } else {
-                blobUploader.uploadEncryptedFile(
-                    uploadUrl = auth.uploadUrl,
-                    encryptedFile = stagedUpload.uploadFile,
-                    sha256Checksum = stagedUpload.sha256Checksum,
-                    contentType = rec.mimeType,
-                )
-                apiService.completeUpload(
-                    recordingUuid = rec.recordingUuid,
-                    request = CompleteRecordingUploadRequest(
-                        sha256Checksum = stagedUpload.sha256Checksum,
-                        fileSizeBytes = stagedUpload.byteSize,
-                        blobPath = auth.blobPath,
-                    ),
-                )
             }
 
             if (!completed.checksumVerified) {
@@ -985,10 +947,16 @@ class CcmsRepository(
         sb.appendLine("- Enrolled: ${device?.isEnrolled == true} (${device?.deviceStatus ?: "UNENROLLED"})")
         sb.appendLine()
 
+        val totalLocalCalls = callDao.getTotalCallCount()
+        val totalLocalRecordings = recordingDao.getTotalRecordingCount()
         val unconfirmed = recordingDao.getUnconfirmedLocalRecordings()
         val pendingQueue = syncQueueDao.getAllPendingItems()
         sb.appendLine("2) Phone Local Queue & Audio Files")
+        sb.appendLine("- Calls stored on phone: $totalLocalCalls | Recordings: $totalLocalRecordings")
         sb.appendLine("- Unconfirmed local recordings: ${unconfirmed.size}")
+        if (unconfirmed.isEmpty()) {
+            sb.appendLine("  (Note: Older server UPLOAD_PENDING rows from before APK reinstall cannot be re-uploaded from phone; place a fresh call after Server Upload Health shows Ready=true.)")
+        }
         unconfirmed.take(5).forEach { rec ->
             val path = rec.encryptedFilePath
             val file = path?.let(::File)

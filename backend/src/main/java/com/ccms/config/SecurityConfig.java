@@ -91,7 +91,7 @@ public class SecurityConfig {
             .info(new Info()
                 .title("CCMS Enterprise Call Management API")
                 .version("1.0.0")
-                .description("REST API for CCMS Android Agent, MySQL persistence, and Azure Blob Storage"))
+                .description("REST API for CCMS Android Agent, MySQL persistence, and Local Server Storage"))
             .addSecurityItem(new SecurityRequirement().addList("bearerAuth"))
             .components(new Components().addSecuritySchemes(
                 "bearerAuth",

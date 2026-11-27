@@ -42,10 +42,6 @@ ccms:
     secret: ${JWT_SECRET:}
     access-token-ttl-seconds: ${JWT_ACCESS_TTL_SECONDS:900}
     refresh-token-ttl-seconds: ${JWT_REFRESH_TTL_SECONDS:2592000}
-  azure:
-    connection-string: ${AZURE_STORAGE_CONNECTION_STRING:}
-    container-name: ${AZURE_STORAGE_CONTAINER:ccms-recordings}
-    sas-expiry-minutes: ${AZURE_SAS_EXPIRY_MINUTES:15}
   bootstrap:
     admin-email: ${CCMS_BOOTSTRAP_ADMIN_EMAIL:}
     admin-password: ${CCMS_BOOTSTRAP_ADMIN_PASSWORD:}
@@ -54,3 +50,7 @@ ccms:
     active-heartbeat-window-minutes: ${DEVICE_ACTIVE_WINDOW_MINUTES:30}
   cors:
     allowed-origins: ${CCMS_CORS_ALLOWED_ORIGINS:*}
+  storage:
+    local-dir: ${CCMS_LOCAL_STORAGE_DIR:./ccms-recordings-storage}
+    container-label: local-disk
+    signed-upload-ttl-minutes: ${CCMS_SIGNED_UPLOAD_TTL_MINUTES:15}

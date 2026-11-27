@@ -45,6 +45,11 @@ public class TestBlobStorageConfig {
         }
 
         @Override
+        public boolean existsInStorage(String blobPath) {
+            return blobPath != null && blobs.containsKey(blobPath);
+        }
+
+        @Override
         public InputStream openBlobStream(String blobPath) {
             byte[] data = blobs.get(blobPath);
             if (data == null) {

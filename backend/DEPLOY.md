@@ -1,10 +1,10 @@
 # CCMS Backend Deployment Guide
 
-This folder contains an independent **Java 21 + Spring Boot 3.4** REST backend with Flyway MySQL migrations, JWT authentication + refresh token rotation, role-based access control (`SUPER_ADMIN`, `ADMIN`, `MANAGER`, `EMPLOYEE`, `DEVICE`), single-use Android device enrollment tokens, Azure Blob Storage SAS upload authorization + SHA-256 verification, and OpenAPI/Swagger documentation.
+This folder contains an independent **Java 21 + Spring Boot 3.4** REST backend with Flyway MySQL migrations, JWT authentication + refresh token rotation, role-based access control (`SUPER_ADMIN`, `ADMIN`, `MANAGER`, `EMPLOYEE`, `DEVICE`), single-use Android device enrollment tokens, local disk recording storage + SHA-256 verification, and OpenAPI/Swagger documentation.
 
 ## 1. Prerequisites on Your Server (Ubuntu 24.04 LTS / Debian)
 - Docker + Docker Compose v2 (`docker compose version`), OR Java 21 + MySQL 8.0 if running directly via `java -jar`
-- An Azure Storage Account (Blob container `ccms-recordings` is created automatically on first authorized upload if permissions allow)
+- A writable server directory for audio recordings (`CCMS_LOCAL_STORAGE_DIR=/var/lib/ccms/recordings`)
 - A domain pointing to your server (matching `CCMS_API_BASE_URL` configured in `/app/build.gradle.kts`, e.g., `https://ccms-api.company.com/`) and TLS certificates (e.g., Let's Encrypt Certbot)
 
 ## 2. Configure Environment Secrets
@@ -17,7 +17,7 @@ openssl rand -hex 32
 Edit `.env` and fill in:
 - `DB_USERNAME`, `DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`
 - `JWT_SECRET` (at least 32 characters)
-- `AZURE_STORAGE_CONNECTION_STRING`
+- `CCMS_LOCAL_STORAGE_DIR` (e.g., `/var/lib/ccms/recordings`)
 - `CCMS_BOOTSTRAP_ADMIN_EMAIL` and `CCMS_BOOTSTRAP_ADMIN_PASSWORD` (used only once on initial empty-database startup to create the `SUPER_ADMIN` user)
 
 > **Never commit `.env` to git.**
@@ -43,6 +43,7 @@ curl -fsS http://127.0.0.1:8080/actuator/health
    set -a; source .env; set +a
    java -jar build/libs/ccms-backend-1.0.0.jar
    ```
+   > **Note for systemd services (`ProtectSystem=strict`):** If `/opt/...` is mounted read-only, either add `ReadWritePaths=/opt/weekstays/backend/ccms-recordings-storage` (or `ReadWritePaths=/var/lib/ccms`) in your `.service` unit file, or set `CCMS_LOCAL_STORAGE_DIR=/var/lib/ccms/recordings` in `.env` with `chown` to the service user.
 
 ## 5. Configure HTTPS Reverse Proxy (Nginx + Certbot)
 ```bash

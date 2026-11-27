@@ -652,16 +652,31 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                           {rec.failure_reason}
                         </div>
                       )}
+                      {rec.status === 'UPLOADING' && !rec.has_audio_blob && (
+                        <div className="muted" style={{ maxWidth: 220, marginTop: 4 }}>
+                          Audio upload incomplete — tap Sync in the phone app or place a new call.
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: 8 }}>
                         <button
                           className="btn btn-primary btn-sm"
-                          disabled={!rec.has_audio_blob}
+                          disabled={
+                            !rec.has_audio_blob ||
+                            (rec.status !== 'VERIFIED' &&
+                              rec.status !== 'COMPLETED' &&
+                              rec.status !== 'UPLOADED')
+                          }
                           title={
-                            rec.has_audio_blob
+                            rec.has_audio_blob &&
+                            (rec.status === 'VERIFIED' ||
+                              rec.status === 'COMPLETED' ||
+                              rec.status === 'UPLOADED')
                               ? 'Stream & listen to recording'
-                              : 'No audio blob uploaded'
+                              : rec.status === 'UPLOADING' || rec.status === 'UPLOAD_PENDING'
+                                ? 'Waiting for audio upload to complete'
+                                : 'No audio blob uploaded'
                           }
                           onClick={() => void handlePlay(rec)}
                         >

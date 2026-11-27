@@ -72,6 +72,9 @@ interface CallDao {
     @Query("SELECT COUNT(*) FROM calls")
     fun observeTotalCallCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM calls")
+    suspend fun getTotalCallCount(): Int
+
     @Query("SELECT COUNT(*) FROM calls WHERE direction = :direction")
     fun observeCallCountByDirection(direction: String): Flow<Int>
 
@@ -95,6 +98,9 @@ interface RecordingDao {
 
     @Query("SELECT * FROM recordings WHERE call_uuid = :callUuid LIMIT 1")
     suspend fun getRecordingByCallUuid(callUuid: String): RecordingEntity?
+
+    @Query("SELECT COUNT(*) FROM recordings")
+    suspend fun getTotalRecordingCount(): Int
 
     @Query("SELECT COUNT(*) FROM recordings WHERE status IN ('COMPLETED', 'UPLOAD_PENDING', 'UPLOADING', 'UPLOADED', 'VERIFIED')")
     fun observeSuccessfulRecordingCount(): Flow<Int>

@@ -229,13 +229,12 @@ class JwtRefreshAuthenticator(
     }
 }
 
-class AzureBlobUploader(
+class LocalBlobUploader(
     private val client: OkHttpClient,
 ) {
     fun uploadEncryptedFile(
         uploadUrl: String,
         encryptedFile: File,
-        sha256Checksum: String,
         contentType: String = "audio/mp4",
     ) {
         require(encryptedFile.exists() && encryptedFile.length() > 0L) {
@@ -246,14 +245,12 @@ class AzureBlobUploader(
         val request = Request.Builder()
             .url(resolvedUrl)
             .put(body)
-            .header("x-ms-blob-type", "BlockBlob")
-            .header("x-ms-meta-sha256", sha256Checksum)
             .build()
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException(
-                    "Blob storage upload failed with HTTP ${response.code}: ${response.message}",
+                    "Local storage upload failed with HTTP ${response.code}: ${response.message}",
                 )
             }
         }
@@ -307,12 +304,12 @@ object NetworkFactory {
             .create(CcmsApiService::class.java)
     }
 
-    fun createBlobUploader(): AzureBlobUploader {
+    fun createBlobUploader(): LocalBlobUploader {
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
-        return AzureBlobUploader(client)
+        return LocalBlobUploader(client)
     }
 }

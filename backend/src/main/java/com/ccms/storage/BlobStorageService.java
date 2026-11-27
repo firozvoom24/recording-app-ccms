@@ -13,6 +13,13 @@ public interface BlobStorageService {
     InputStream openBlobStream(String blobPath);
     void deleteBlob(String blobPath);
 
+    default boolean existsInStorage(String blobPath) {
+        if (blobPath == null || blobPath.isBlank()) {
+            return false;
+        }
+        return verifyBlobAndComputeSha256(blobPath).exists();
+    }
+
     default void storeSignedUpload(String recordingUuid, String blobPath, long expiresAtUtc, String signature, InputStream content) {
         throw new UnsupportedOperationException("Direct signed upload is only active in local storage mode");
     }
@@ -22,6 +29,6 @@ public interface BlobStorageService {
     }
 
     default StorageHealthReport inspectStorageHealth() {
-        return new StorageHealthReport("CUSTOM", "in-memory", true, "Storage provider active");
+        return new StorageHealthReport("LOCAL_DISK", "in-memory", true, "Local disk storage active");
     }
 }
