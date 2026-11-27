@@ -154,13 +154,23 @@ class CallRecordingEngine(
         val recordingUuid = UUID.randomUUID().toString()
         val stagingDir = File(context.cacheDir, "rec_staging").apply { mkdirs() }
         var lastError = "No compatible audio source succeeded."
-        val sampleRates = listOf(16_000, 44_100)
 
         for (candidate in candidates) {
+            val isLineSource = candidate.audioSource == MediaRecorder.AudioSource.VOICE_CALL
+            val sampleRates = if (isLineSource) {
+                listOf(16_000, 8_000, 44_100)
+            } else {
+                listOf(44_100, 16_000)
+            }
             for (sampleRate in sampleRates) {
                 val tempFile = File(stagingDir, "$recordingUuid.m4a")
                 var recorder: MediaRecorder? = null
                 try {
+                    val bitRate = when {
+                        sampleRate >= 44_100 -> 128_000
+                        sampleRate >= 16_000 -> 64_000
+                        else -> 32_000
+                    }
                     recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         MediaRecorder(context)
                     } else {
@@ -171,7 +181,7 @@ class CallRecordingEngine(
                         setAudioSource(candidate.audioSource)
                         setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                         setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                        setAudioEncodingBitRate(if (sampleRate >= 44_100) 96_000 else 64_000)
+                        setAudioEncodingBitRate(bitRate)
                         setAudioSamplingRate(sampleRate)
                         setOutputFile(tempFile.absolutePath)
                         prepare()

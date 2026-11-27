@@ -79,12 +79,22 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(0);
 
-  // Audio player state
+  // Audio player & Web Audio voice leveler state
   const [activeRec, setActiveRec] = useState<RecordingSummary | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioLoading, setAudioLoading] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [voiceBoostEnabled, setVoiceBoostEnabled] = useState(true);
+  const [boostPreset, setBoostPreset] = useState<'normal' | 'strong' | 'max'>('strong');
   const previousUrlRef = useRef<string | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const webAudioRef = useRef<{
+    element: HTMLAudioElement;
+    ctx: AudioContext;
+    dryGain: GainNode;
+    wetGain: GainNode;
+    makeupGain: GainNode;
+  } | null>(null);
 
   // Storage & upload diagnostics state
   const [diagOpen, setDiagOpen] = useState(false);
@@ -92,21 +102,123 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [diagData, setDiagData] = useState<StorageDiagnostics | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
 
+  const closeWebAudio = useCallback(() => {
+    const graph = webAudioRef.current;
+    webAudioRef.current = null;
+    if (graph) {
+      void graph.ctx.close().catch(() => {});
+    }
+  }, []);
+
+  const syncWebAudioGains = useCallback(
+    (enabled: boolean, preset: 'normal' | 'strong' | 'max') => {
+      const graph = webAudioRef.current;
+      if (!graph) return;
+      const now = graph.ctx.currentTime;
+      const makeup = preset === 'max' ? 4.4 : preset === 'strong' ? 3.0 : 1.9;
+      graph.makeupGain.gain.setTargetAtTime(makeup, now, 0.02);
+      graph.wetGain.gain.setTargetAtTime(enabled ? 1 : 0, now, 0.02);
+      graph.dryGain.gain.setTargetAtTime(enabled ? 0 : 1, now, 0.02);
+    },
+    []
+  );
+
+  const ensureWebAudioAttached = useCallback(() => {
+    const el = audioElRef.current;
+    if (!el) return;
+    const existing = webAudioRef.current;
+    if (existing && existing.element === el) {
+      if (existing.ctx.state === 'suspended') {
+        void existing.ctx.resume().catch(() => {});
+      }
+      syncWebAudioGains(voiceBoostEnabled, boostPreset);
+      return;
+    }
+    if (existing) {
+      closeWebAudio();
+    }
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaElementSource(el);
+
+      const dryGain = ctx.createGain();
+      dryGain.gain.value = voiceBoostEnabled ? 0 : 1;
+      source.connect(dryGain);
+      dryGain.connect(ctx.destination);
+
+      const hpFilter = ctx.createBiquadFilter();
+      hpFilter.type = 'highpass';
+      hpFilter.frequency.value = 120;
+      hpFilter.Q.value = 0.7;
+
+      const voiceEq = ctx.createBiquadFilter();
+      voiceEq.type = 'peaking';
+      voiceEq.frequency.value = 1850;
+      voiceEq.Q.value = 1.05;
+      voiceEq.gain.value = 5.5;
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -36;
+      compressor.knee.value = 20;
+      compressor.ratio.value = 10;
+      compressor.attack.value = 0.004;
+      compressor.release.value = 0.16;
+
+      const makeupGain = ctx.createGain();
+      makeupGain.gain.value = boostPreset === 'max' ? 4.4 : boostPreset === 'strong' ? 3.0 : 1.9;
+
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -2;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.08;
+
+      const wetGain = ctx.createGain();
+      wetGain.gain.value = voiceBoostEnabled ? 1 : 0;
+
+      source.connect(hpFilter);
+      hpFilter.connect(voiceEq);
+      voiceEq.connect(compressor);
+      compressor.connect(makeupGain);
+      makeupGain.connect(limiter);
+      limiter.connect(wetGain);
+      wetGain.connect(ctx.destination);
+
+      webAudioRef.current = { element: el, ctx, dryGain, wetGain, makeupGain };
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+    } catch {
+      // Fallback safely to native <audio> playback
+    }
+  }, [boostPreset, closeWebAudio, syncWebAudioGains, voiceBoostEnabled]);
+
+  useEffect(() => {
+    syncWebAudioGains(voiceBoostEnabled, boostPreset);
+  }, [boostPreset, syncWebAudioGains, voiceBoostEnabled]);
+
   const cleanupAudioUrl = useCallback(() => {
+    closeWebAudio();
     if (previousUrlRef.current) {
       URL.revokeObjectURL(previousUrlRef.current);
       previousUrlRef.current = null;
     }
     setAudioUrl(null);
-  }, []);
+  }, [closeWebAudio]);
 
   useEffect(() => {
     return () => {
+      closeWebAudio();
       if (previousUrlRef.current) {
         URL.revokeObjectURL(previousUrlRef.current);
       }
     };
-  }, []);
+  }, [closeWebAudio]);
 
   const loadDirectory = useCallback(async () => {
     try {
@@ -508,12 +620,32 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                 </div>
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                className={`btn btn-sm ${voiceBoostEnabled ? 'btn-primary' : ''}`}
+                onClick={() => setVoiceBoostEnabled((v) => !v)}
+                title="Compress loud dialer peaks and boost quiet remote caller speech clarity"
+              >
+                Remote Voice Boost: {voiceBoostEnabled ? 'ON' : 'OFF'}
+              </button>
+              {voiceBoostEnabled && (
+                <select
+                  aria-label="Voice boost strength"
+                  className="select"
+                  style={{ width: 'auto', minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                  value={boostPreset}
+                  onChange={(e) => setBoostPreset(e.target.value as 'normal' | 'strong' | 'max')}
+                >
+                  <option value="normal">Boost: Mild</option>
+                  <option value="strong">Boost: Strong</option>
+                  <option value="max">Boost: Max</option>
+                </select>
+              )}
               {audioUrl && (
                 <a
                   className="btn btn-sm"
                   href={audioUrl}
-                  download={`recording-${activeRec.recording_uuid}`}
+                  download={`recording-${activeRec.recording_uuid}.${activeRec.mime_type === 'audio/mp4' ? 'm4a' : 'audio'}`}
                 >
                   <Download size={13} />
                   Download
@@ -534,7 +666,16 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
 
           {audioLoading && <div className="muted">Streaming encrypted audio payload from backend...</div>}
           {audioError && <div className="alert alert-error">{audioError}</div>}
-          {audioUrl && <audio controls autoPlay src={audioUrl} />}
+          {audioUrl && (
+            <audio
+              key={audioUrl}
+              ref={audioElRef}
+              controls
+              autoPlay
+              src={audioUrl}
+              onPlay={ensureWebAudioAttached}
+            />
+          )}
           {activeRec.sha256_checksum && (
             <div className="mono muted">SHA-256: {activeRec.sha256_checksum}</div>
           )}
