@@ -50,4 +50,25 @@ class LocalDiskStorageServiceTest {
         service.deleteBlob(uploaded.blobPath());
         assertThat(service.existsInStorage(uploaded.blobPath())).isFalse();
     }
+
+    @Test
+    void assemblesChunkedUploadAndVerifiesFullChecksum() throws Exception {
+        CcmsProperties props = new CcmsProperties();
+        props.getStorage().setLocalDir(tempDir.resolve("chunks-store").toString());
+        LocalDiskStorageService service = new LocalDiskStorageService(props);
+
+        byte[] part0 = "chunk-part-zero-".getBytes(StandardCharsets.UTF_8);
+        byte[] part1 = "chunk-part-one-final".getBytes(StandardCharsets.UTF_8);
+        byte[] full = ("chunk-part-zero-chunk-part-one-final").getBytes(StandardCharsets.UTF_8);
+
+        assertThat(service.storeChunk("dev-c", "rec-c", 0, 2, new ByteArrayInputStream(part0))).isNull();
+        BlobStorageService.DirectUploadResult done = service.storeChunk(
+            "dev-c", "rec-c", 1, 2, new ByteArrayInputStream(part1)
+        );
+        assertThat(done).isNotNull();
+        assertThat(done.sizeBytes()).isEqualTo(full.length);
+        try (var in = service.openBlobStream(done.blobPath())) {
+            assertThat(in.readAllBytes()).isEqualTo(full);
+        }
+    }
 }

@@ -318,17 +318,66 @@ public class CallRecordingService {
         Long expectedFileSizeBytes,
         InputStream content
     ) {
-        RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
-        if (!authenticatedDeviceUuid.equals(rec.getDeviceUuid())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Recording ownership denied");
-        }
+        RecordingEntity rec = requireOwnedRecording(authenticatedDeviceUuid, recordingUuid);
         if ("VERIFIED".equals(rec.getStatus())) {
             return new ApiDtos.CompleteUploadResponse(recordingUuid, "VERIFIED", true, rec.isLegalHold());
         }
 
         BlobStorageService.DirectUploadResult stored =
             blobStorageService.storeDirect(authenticatedDeviceUuid, recordingUuid, content);
+        return finalizeStoredUpload(rec, authenticatedDeviceUuid, expectedSha256, expectedFileSizeBytes, stored);
+    }
+
+    @Transactional
+    public ApiDtos.CompleteUploadResponse chunkUpload(
+        String authenticatedDeviceUuid,
+        String recordingUuid,
+        int chunkIndex,
+        int totalChunks,
+        String expectedSha256,
+        Long expectedFileSizeBytes,
+        InputStream content
+    ) {
+        RecordingEntity rec = requireOwnedRecording(authenticatedDeviceUuid, recordingUuid);
+        if ("VERIFIED".equals(rec.getStatus())) {
+            return new ApiDtos.CompleteUploadResponse(recordingUuid, "VERIFIED", true, rec.isLegalHold());
+        }
+
+        BlobStorageService.DirectUploadResult stored = blobStorageService.storeChunk(
+            authenticatedDeviceUuid,
+            recordingUuid,
+            chunkIndex,
+            totalChunks,
+            content
+        );
+        if (stored == null) {
+            if (!"UPLOADING".equals(rec.getStatus())) {
+                rec.setStatus("UPLOADING");
+                rec.setUpdatedAt(Instant.now());
+                recordingRepository.save(rec);
+            }
+            return new ApiDtos.CompleteUploadResponse(recordingUuid, "UPLOADING", false, rec.isLegalHold());
+        }
+        return finalizeStoredUpload(rec, authenticatedDeviceUuid, expectedSha256, expectedFileSizeBytes, stored);
+    }
+
+    private RecordingEntity requireOwnedRecording(String authenticatedDeviceUuid, String recordingUuid) {
+        RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
+        if (!authenticatedDeviceUuid.equals(rec.getDeviceUuid())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Recording ownership denied");
+        }
+        return rec;
+    }
+
+    private ApiDtos.CompleteUploadResponse finalizeStoredUpload(
+        RecordingEntity rec,
+        String authenticatedDeviceUuid,
+        String expectedSha256,
+        Long expectedFileSizeBytes,
+        BlobStorageService.DirectUploadResult stored
+    ) {
+        String recordingUuid = rec.getRecordingUuid();
         if (stored.sizeBytes() <= 0L) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Uploaded recording payload is empty");
         }
@@ -355,7 +404,7 @@ public class CallRecordingService {
         if (!checksumMatches) {
             blobStorageService.deleteBlob(stored.blobPath());
             rec.setStatus("FAILED");
-            rec.setFailureReason("SHA-256 checksum or size mismatch during direct upload");
+            rec.setFailureReason("SHA-256 checksum or size mismatch during upload");
             rec.setUpdatedAt(Instant.now());
             recordingRepository.save(rec);
             return new ApiDtos.CompleteUploadResponse(recordingUuid, "FAILED", false, rec.isLegalHold());

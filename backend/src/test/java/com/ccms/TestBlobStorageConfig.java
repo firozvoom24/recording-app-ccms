@@ -65,6 +65,8 @@ public class TestBlobStorageConfig {
             }
         }
 
+        private final Map<String, java.io.ByteArrayOutputStream> chunkBuffers = new ConcurrentHashMap<>();
+
         @Override
         public DirectUploadResult storeDirect(String deviceUuid, String recordingUuid, InputStream content) {
             String blobPath = "test/" + deviceUuid + "/" + recordingUuid + ".enc";
@@ -73,6 +75,37 @@ public class TestBlobStorageConfig {
                 blobs.put(blobPath, data);
                 byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
                 return new DirectUploadResult(blobPath, data.length, HexFormat.of().formatHex(digest));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        public DirectUploadResult storeChunk(
+            String deviceUuid,
+            String recordingUuid,
+            int chunkIndex,
+            int totalChunks,
+            InputStream content
+        ) {
+            try {
+                java.io.ByteArrayOutputStream buf = chunkIndex == 0
+                    ? new java.io.ByteArrayOutputStream()
+                    : chunkBuffers.get(recordingUuid);
+                if (buf == null) {
+                    throw new IllegalStateException("Missing chunk buffer");
+                }
+                buf.writeBytes(content.readAllBytes());
+                chunkBuffers.put(recordingUuid, buf);
+                if (chunkIndex < totalChunks - 1) {
+                    return null;
+                }
+                chunkBuffers.remove(recordingUuid);
+                byte[] full = buf.toByteArray();
+                String blobPath = "test/" + deviceUuid + "/" + recordingUuid + ".enc";
+                blobs.put(blobPath, full);
+                byte[] digest = MessageDigest.getInstance("SHA-256").digest(full);
+                return new DirectUploadResult(blobPath, full.length, HexFormat.of().formatHex(digest));
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }

@@ -17,6 +17,7 @@ import com.example.data.local.entity.SyncStatus
 import com.example.network.BackendConfig
 import com.example.network.CcmsApiService
 import com.example.network.CompleteRecordingUploadRequest
+import com.example.network.CompleteRecordingUploadResponse
 import com.example.network.CreateCallRequest
 import com.example.network.DeviceHeartbeatRequest
 import com.example.network.DeviceHealthCollector
@@ -40,6 +41,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import retrofit2.HttpException
 import java.io.File
@@ -711,40 +713,13 @@ class CcmsRepository(
                 uploadedAtUtc = null,
             )
 
-            val completed = try {
-                apiService.directUpload(
-                    recordingUuid = rec.recordingUuid,
-                    sha256Checksum = stagedUpload.sha256Checksum,
-                    fileSizeBytes = stagedUpload.byteSize,
-                    audioBody = stagedUpload.uploadFile.asRequestBody(rec.mimeType.toMediaType()),
-                )
-            } catch (ex: HttpException) {
-                if (ex.code() == 404 || ex.code() == 405) {
-                    val auth = apiService.authorizeUpload(
-                        recordingUuid = rec.recordingUuid,
-                        request = UploadAuthorizeRequest(
-                            fileSizeBytes = stagedUpload.byteSize,
-                            sha256Checksum = stagedUpload.sha256Checksum,
-                            contentType = rec.mimeType,
-                        ),
-                    )
-                    blobUploader.uploadEncryptedFile(
-                        uploadUrl = auth.uploadUrl,
-                        encryptedFile = stagedUpload.uploadFile,
-                        contentType = rec.mimeType,
-                    )
-                    apiService.completeUpload(
-                        recordingUuid = rec.recordingUuid,
-                        request = CompleteRecordingUploadRequest(
-                            sha256Checksum = stagedUpload.sha256Checksum,
-                            fileSizeBytes = stagedUpload.byteSize,
-                            blobPath = auth.blobPath,
-                        ),
-                    )
-                } else {
-                    throw ex
-                }
-            }
+            val completed = uploadStagedRecording(
+                recordingUuid = rec.recordingUuid,
+                mimeType = rec.mimeType,
+                stagedFile = stagedUpload.uploadFile,
+                byteSize = stagedUpload.byteSize,
+                sha256Checksum = stagedUpload.sha256Checksum,
+            )
 
             if (!completed.checksumVerified) {
                 recordingDao.markUploadResult(
@@ -779,6 +754,119 @@ class CcmsRepository(
         } finally {
             stagedUpload.uploadFile.delete()
         }
+    }
+
+    private suspend fun uploadStagedRecording(
+        recordingUuid: String,
+        mimeType: String,
+        stagedFile: java.io.File,
+        byteSize: Long,
+        sha256Checksum: String,
+    ): CompleteRecordingUploadResponse {
+        val singleShotThresholdBytes = 700_000L
+        if (byteSize > singleShotThresholdBytes) {
+            return try {
+                uploadViaChunks(recordingUuid, mimeType, stagedFile, byteSize, sha256Checksum)
+            } catch (ex: HttpException) {
+                if (ex.code() == 404 || ex.code() == 405) {
+                    uploadSingleShotWithLegacyFallback(recordingUuid, mimeType, stagedFile, byteSize, sha256Checksum)
+                } else {
+                    throw ex
+                }
+            }
+        }
+        return try {
+            apiService.directUpload(
+                recordingUuid = recordingUuid,
+                sha256Checksum = sha256Checksum,
+                fileSizeBytes = byteSize,
+                audioBody = stagedFile.asRequestBody(mimeType.toMediaType()),
+            )
+        } catch (ex: HttpException) {
+            when (ex.code()) {
+                413 -> uploadViaChunks(recordingUuid, mimeType, stagedFile, byteSize, sha256Checksum)
+                404, 405 -> uploadSingleShotWithLegacyFallback(recordingUuid, mimeType, stagedFile, byteSize, sha256Checksum)
+                else -> throw ex
+            }
+        }
+    }
+
+    private suspend fun uploadSingleShotWithLegacyFallback(
+        recordingUuid: String,
+        mimeType: String,
+        stagedFile: java.io.File,
+        byteSize: Long,
+        sha256Checksum: String,
+    ): CompleteRecordingUploadResponse {
+        return try {
+            apiService.directUpload(
+                recordingUuid = recordingUuid,
+                sha256Checksum = sha256Checksum,
+                fileSizeBytes = byteSize,
+                audioBody = stagedFile.asRequestBody(mimeType.toMediaType()),
+            )
+        } catch (ex: HttpException) {
+            if (ex.code() == 404 || ex.code() == 405) {
+                val auth = apiService.authorizeUpload(
+                    recordingUuid = recordingUuid,
+                    request = UploadAuthorizeRequest(
+                        fileSizeBytes = byteSize,
+                        sha256Checksum = sha256Checksum,
+                        contentType = mimeType,
+                    ),
+                )
+                blobUploader.uploadEncryptedFile(
+                    uploadUrl = auth.uploadUrl,
+                    encryptedFile = stagedFile,
+                    contentType = mimeType,
+                )
+                apiService.completeUpload(
+                    recordingUuid = recordingUuid,
+                    request = CompleteRecordingUploadRequest(
+                        sha256Checksum = sha256Checksum,
+                        fileSizeBytes = byteSize,
+                        blobPath = auth.blobPath,
+                    ),
+                )
+            } else {
+                throw ex
+            }
+        }
+    }
+
+    private suspend fun uploadViaChunks(
+        recordingUuid: String,
+        mimeType: String,
+        stagedFile: java.io.File,
+        byteSize: Long,
+        sha256Checksum: String,
+    ): CompleteRecordingUploadResponse {
+        val chunkSize = 512 * 1024
+        val totalChunks = ((byteSize + chunkSize - 1L) / chunkSize).toInt().coerceAtLeast(1)
+        val mediaType = mimeType.toMediaType()
+        var lastResponse: CompleteRecordingUploadResponse? = null
+        stagedFile.inputStream().use { input ->
+            val buffer = ByteArray(chunkSize)
+            for (index in 0 until totalChunks) {
+                var offset = 0
+                while (offset < chunkSize) {
+                    val read = input.read(buffer, offset, chunkSize - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                if (offset <= 0) break
+                val slice = if (offset == buffer.size) buffer else buffer.copyOf(offset)
+                lastResponse = apiService.chunkUpload(
+                    recordingUuid = recordingUuid,
+                    chunkIndex = index,
+                    totalChunks = totalChunks,
+                    sha256Checksum = sha256Checksum,
+                    fileSizeBytes = byteSize,
+                    chunkBody = slice.toRequestBody(mediaType),
+                )
+            }
+        }
+        return lastResponse ?: throw IllegalStateException("Chunked upload produced no server response")
     }
 
     private suspend fun reportMetadataOnlyRecording(
@@ -1037,18 +1125,23 @@ class CcmsRepository(
             } catch (_: Exception) {
                 ""
             }
-            val parsedReason = if (rawBody.startsWith("{")) {
-                try {
-                    val json = JSONObject(rawBody)
-                    json.optString("error").ifBlank { json.optString("message") }
-                } catch (_: Exception) {
-                    ""
+            val parsedReason = when {
+                code == 413 -> "Upload blocked by Nginx 1MB limit (HTTP 413). Update backend + set 'client_max_body_size 200M;' in Nginx."
+                rawBody.startsWith("{") -> {
+                    try {
+                        val json = JSONObject(rawBody)
+                        json.optString("error").ifBlank { json.optString("message") }
+                    } catch (_: Exception) {
+                        ""
+                    }
                 }
-            } else {
-                rawBody.take(180)
+                rawBody.contains("<html", ignoreCase = true) -> {
+                    rawBody.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim().take(160)
+                }
+                else -> rawBody.take(180)
             }
             return if (parsedReason.isNotBlank()) {
-                "HTTP $code: $parsedReason"
+                if (parsedReason.startsWith("HTTP ")) parsedReason else "HTTP $code: $parsedReason"
             } else {
                 val authChallenge = ex.response()?.headers()?.get("WWW-Authenticate")
                 val path = ex.response()?.raw()?.request?.url?.encodedPath ?: "/api/v1/devices/enroll"

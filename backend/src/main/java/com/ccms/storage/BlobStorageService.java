@@ -28,6 +28,16 @@ public interface BlobStorageService {
         throw new UnsupportedOperationException("Direct authenticated upload is not implemented by this storage provider");
     }
 
+    default DirectUploadResult storeChunk(
+        String deviceUuid,
+        String recordingUuid,
+        int chunkIndex,
+        int totalChunks,
+        InputStream content
+    ) {
+        throw new UnsupportedOperationException("Chunked upload is not implemented by this storage provider");
+    }
+
     default StorageHealthReport inspectStorageHealth() {
         return new StorageHealthReport("LOCAL_DISK", "in-memory", true, "Local disk storage active");
     }

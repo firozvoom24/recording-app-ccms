@@ -540,5 +540,80 @@ class CcmsBackendIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.ready").value(true))
             .andExpect(jsonPath("$.direct_upload_supported").value(true));
+
+        // 16. Authenticated chunked upload (/chunk-upload) assembles and verifies large audio safely
+        String chunkCallUuid = UUID.randomUUID().toString();
+        String chunkRecUuid = UUID.randomUUID().toString();
+        byte[] chunk0 = "chunked-audio-head-001122".getBytes(StandardCharsets.UTF_8);
+        byte[] chunk1 = "-chunked-audio-tail-334455".getBytes(StandardCharsets.UTF_8);
+        byte[] chunkFull = "chunked-audio-head-001122-chunked-audio-tail-334455".getBytes(StandardCharsets.UTF_8);
+        String chunkSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(chunkFull));
+
+        mockMvc.perform(post("/api/v1/calls")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                    Map.entry("call_uuid", chunkCallUuid),
+                    Map.entry("device_uuid", reissuedDeviceUuid),
+                    Map.entry("phone_number", "+919876543211"),
+                    Map.entry("direction", "INCOMING"),
+                    Map.entry("call_state", "COMPLETED"),
+                    Map.entry("call_start_utc", now - 10_000),
+                    Map.entry("call_answer_utc", now - 8_000),
+                    Map.entry("call_end_utc", now),
+                    Map.entry("ring_duration_ms", 2_000),
+                    Map.entry("connected_duration_ms", 8_000),
+                    Map.entry("recording_status", "UPLOAD_PENDING"),
+                    Map.entry("recording_uuid", chunkRecUuid)
+                ))))
+            .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/recordings/initiate")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                    Map.entry("recording_uuid", chunkRecUuid),
+                    Map.entry("call_uuid", chunkCallUuid),
+                    Map.entry("device_uuid", reissuedDeviceUuid),
+                    Map.entry("mime_type", "audio/mp4"),
+                    Map.entry("audio_source_used", "ACCESSIBILITY_VOICE_RECOGNITION"),
+                    Map.entry("capability_state", "ACCESSIBILITY_ASSISTED"),
+                    Map.entry("duration_ms", 8_000),
+                    Map.entry("file_size_bytes", chunkFull.length),
+                    Map.entry("sha256_checksum", chunkSha),
+                    Map.entry("encryption_algorithm", "TLS_IN_TRANSIT"),
+                    Map.entry("status", "UPLOAD_PENDING")
+                ))))
+            .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/recordings/" + chunkRecUuid + "/chunk-upload")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .header("X-Chunk-Index", 0)
+                .header("X-Total-Chunks", 2)
+                .header("X-Content-Sha256", chunkSha)
+                .header("X-File-Size-Bytes", chunkFull.length)
+                .contentType(MediaType.parseMediaType("audio/mp4"))
+                .content(chunk0))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("UPLOADING"))
+            .andExpect(jsonPath("$.checksum_verified").value(false));
+
+        mockMvc.perform(post("/api/v1/recordings/" + chunkRecUuid + "/chunk-upload")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .header("X-Chunk-Index", 1)
+                .header("X-Total-Chunks", 2)
+                .header("X-Content-Sha256", chunkSha)
+                .header("X-File-Size-Bytes", chunkFull.length)
+                .contentType(MediaType.parseMediaType("audio/mp4"))
+                .content(chunk1))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("VERIFIED"))
+            .andExpect(jsonPath("$.checksum_verified").value(true));
+
+        MvcResult chunkPlay = mockMvc.perform(get("/api/v1/recordings/" + chunkRecUuid + "/play")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertThat(chunkPlay.getResponse().getContentAsByteArray()).isEqualTo(chunkFull);
     }
 }

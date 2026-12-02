@@ -70,6 +70,16 @@ interface CcmsApiService {
         @Body audioBody: RequestBody,
     ): CompleteRecordingUploadResponse
 
+    @POST("api/v1/recordings/{id}/chunk-upload")
+    suspend fun chunkUpload(
+        @Path("id") recordingUuid: String,
+        @Header("X-Chunk-Index") chunkIndex: Int,
+        @Header("X-Total-Chunks") totalChunks: Int,
+        @Header("X-Content-Sha256") sha256Checksum: String,
+        @Header("X-File-Size-Bytes") fileSizeBytes: Long,
+        @Body chunkBody: RequestBody,
+    ): CompleteRecordingUploadResponse
+
     @GET("api/v1/recordings/upload-health")
     suspend fun checkUploadHealth(): UploadHealthResponse
 }

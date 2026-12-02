@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -175,6 +176,71 @@ public class LocalDiskStorageService implements BlobStorageService {
             return new DirectUploadResult(blobPath, total, hex);
         } catch (Exception ex) {
             throw new IllegalStateException("Failed to store recording blob to local storage", ex);
+        }
+    }
+
+    @Override
+    public DirectUploadResult storeChunk(
+        String deviceUuid,
+        String recordingUuid,
+        int chunkIndex,
+        int totalChunks,
+        InputStream content
+    ) {
+        if (totalChunks < 1 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid chunk index or total chunk count");
+        }
+        String safeRecId = recordingUuid.replaceAll("[^A-Za-z0-9._-]", "");
+        if (safeRecId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid recording identifier");
+        }
+        Path root = ensureWritableLocalRoot();
+        Path partFile = root.resolve(".chunks").resolve(safeRecId + ".part").normalize();
+        if (!partFile.startsWith(root)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid chunk path");
+        }
+        try {
+            Files.createDirectories(partFile.getParent());
+            if (chunkIndex == 0) {
+                Files.deleteIfExists(partFile);
+            } else if (!Files.exists(partFile)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Missing prior chunk for recording upload");
+            }
+            try (var out = Files.newOutputStream(
+                partFile,
+                StandardOpenOption.CREATE,
+                chunkIndex == 0 ? StandardOpenOption.TRUNCATE_EXISTING : StandardOpenOption.APPEND
+            )) {
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = content.read(buf)) != -1) {
+                    out.write(buf, 0, read);
+                }
+            }
+            if (chunkIndex < totalChunks - 1) {
+                return null;
+            }
+            OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+            String blobPath = String.format("%04d/%02d/%s/%s.enc",
+                now.getYear(), now.getMonthValue(), deviceUuid, recordingUuid);
+            Path target = resolveUnderRoot(root, blobPath);
+            Files.createDirectories(target.getParent());
+            Files.move(partFile, target, StandardCopyOption.REPLACE_EXISTING);
+
+            BlobVerificationResult verification = verifyBlobAndComputeSha256(blobPath);
+            return new DirectUploadResult(blobPath, verification.sizeBytes(), verification.actualSha256Hex());
+        } catch (ResponseStatusException rse) {
+            throw rse;
+        } catch (Exception ex) {
+            runCatchingDelete(partFile);
+            throw new IllegalStateException("Failed to assemble chunked recording upload", ex);
+        }
+    }
+
+    private void runCatchingDelete(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (Exception ignored) {
         }
     }
 

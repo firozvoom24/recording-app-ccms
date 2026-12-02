@@ -112,6 +112,30 @@ public class RecordingController {
         }
     }
 
+    @PostMapping("/{id}/chunk-upload")
+    @PreAuthorize("hasRole('DEVICE')")
+    public ApiDtos.CompleteUploadResponse chunkUpload(
+        @PathVariable("id") String recordingUuid,
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @RequestHeader("X-Chunk-Index") int chunkIndex,
+        @RequestHeader("X-Total-Chunks") int totalChunks,
+        @RequestHeader(value = "X-Content-Sha256", required = false) String sha256Checksum,
+        @RequestHeader(value = "X-File-Size-Bytes", required = false) Long fileSizeBytes,
+        HttpServletRequest request
+    ) throws IOException {
+        try (InputStream in = request.getInputStream()) {
+            return callRecordingService.chunkUpload(
+                principal.id(),
+                recordingUuid,
+                chunkIndex,
+                totalChunks,
+                sha256Checksum,
+                fileSizeBytes,
+                in
+            );
+        }
+    }
+
     @GetMapping
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN','MANAGER','EMPLOYEE')")
     public Page<ApiDtos.RecordingSummaryDto> listRecordings(
