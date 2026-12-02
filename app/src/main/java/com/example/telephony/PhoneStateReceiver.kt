@@ -106,8 +106,10 @@ class PhoneStateReceiver : BroadcastReceiver() {
             ) == PackageManager.PERMISSION_GRANTED
         }
 
-        fun startMonitoringServiceIfPermitted(context: Context) {
-            val intent = Intent(context, CallMonitorService::class.java)
+        fun startMonitoringServiceIfPermitted(context: Context, callActive: Boolean = false) {
+            val intent = Intent(context, CallMonitorService::class.java).apply {
+                putExtra(CallMonitorService.EXTRA_CALL_ACTIVE, callActive)
+            }
             ContextCompat.startForegroundService(context, intent)
         }
     }

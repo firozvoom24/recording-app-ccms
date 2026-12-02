@@ -32,6 +32,8 @@ class DeviceCompatibilityInspector(
         val isDefaultDialer = checkIsDefaultDialer()
         val isAccessibilityEnabled = CcmsCallAccessibilityService.isEnabled(context)
         val isBatteryIgnored = checkBatteryOptimizationIgnored()
+        val isXiaomi = checkIsXiaomiHyperOs()
+        val isAutoRevokeExempt = checkIsAutoRevokeWhitelisted()
 
         val captureAudioGranted = isGranted(Manifest.permission.CAPTURE_AUDIO_OUTPUT)
         val recordAudioGranted = isGranted(Manifest.permission.RECORD_AUDIO)
@@ -112,6 +114,8 @@ class DeviceCompatibilityInspector(
             hasCaptureAudioOutput = captureAudioGranted,
             isAccessibilityHelperEnabled = isAccessibilityEnabled,
             isBatteryOptimizationIgnored = isBatteryIgnored,
+            isXiaomiHyperOs = isXiaomi,
+            isAutoRevokeExempt = isAutoRevokeExempt,
             hasVerifiedTwoWayHardwareTest = hasVerifiedTwoWayTest,
             capabilityState = state,
             technicalReason = reason,
@@ -197,6 +201,29 @@ class DeviceCompatibilityInspector(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun checkIsAutoRevokeWhitelisted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+        return try {
+            context.packageManager.isAutoRevokeWhitelisted
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun checkIsXiaomiHyperOs(): Boolean {
+        val mfr = Build.MANUFACTURER.orEmpty().lowercase()
+        val brand = Build.BRAND.orEmpty().lowercase()
+        val display = Build.DISPLAY.orEmpty().lowercase()
+        return mfr.contains("xiaomi") ||
+            mfr.contains("redmi") ||
+            mfr.contains("poco") ||
+            brand.contains("xiaomi") ||
+            brand.contains("redmi") ||
+            brand.contains("poco") ||
+            display.contains("hyperos") ||
+            display.contains("miui")
     }
 
     companion object {

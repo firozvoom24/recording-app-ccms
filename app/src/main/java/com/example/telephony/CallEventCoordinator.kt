@@ -99,6 +99,9 @@ class CallEventCoordinator(
             } else {
                 null
             }
+            if (CallMonitorService.isRunning.value) {
+                runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(context, callActive = false) }
+            }
             val blocked = lastBlockedStart
             lastBlockedStart = null
 
@@ -228,13 +231,10 @@ class CallEventCoordinator(
             return
         }
 
-        if (CcmsCallAccessibilityService.isEnabled(context)) {
-            runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(context) }
-        }
-
         when (val start = recordingEngine.startRecordingForCall(activeCall.callUuid)) {
             is RecordingStartResult.Started -> {
                 lastBlockedStart = null
+                runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(context, callActive = true) }
             }
             is RecordingStartResult.Blocked -> {
                 lastBlockedStart = start

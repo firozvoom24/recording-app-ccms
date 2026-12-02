@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,11 +41,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.DeviceEntity
 import com.example.data.repository.DashboardMetrics
+import com.example.recording.DeviceCompatibilityInspector
 import com.example.recording.DeviceCompatibilityReport
-import com.example.telephony.CcmsCallAccessibilityService
 import com.example.ui.ActionFeedback
 import com.example.ui.components.FeedbackBanner
 import com.example.ui.components.KeyValueRow
+import com.example.ui.components.PermissionSetupCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.capabilityColor
 import com.example.ui.components.formatUtcTimestamp
@@ -60,12 +63,18 @@ fun BackgroundAgentScreen(
     diagnosticReport: String?,
     feedback: ActionFeedback,
     onDismissFeedback: () -> Unit,
+    onPermissionsUpdated: () -> Unit = {},
     onSyncNow: () -> Unit,
     onRunUploadDiagnostics: () -> Unit,
     onDismissDiagnosticReport: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        onPermissionsUpdated()
+    }
     var showCompatibilityDialog by remember { mutableStateOf(false) }
     val capColor = capabilityColor(compatibility.capabilityState)
 
@@ -184,60 +193,6 @@ fun BackgroundAgentScreen(
                         }
                     }
 
-                    if (!compatibility.isBatteryOptimizationIgnored) {
-                        OutlinedButton(
-                            onClick = {
-                                try {
-                                    context.startActivity(
-                                        CcmsCallAccessibilityService.openBatteryOptimizationSettingsIntent(context),
-                                    )
-                                } catch (_: Exception) {
-                                    context.startActivity(
-                                        CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("disable_battery_optimization_button"),
-                        ) {
-                            Text("Set Battery to Unrestricted (Keep Helper ON)")
-                        }
-                    }
-
-                    if (!compatibility.isAccessibilityHelperEnabled && !compatibility.hasCaptureAudioOutput) {
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(CcmsCallAccessibilityService.openAccessibilitySettingsIntent())
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("enable_accessibility_helper_button"),
-                        ) {
-                            Text("Enable Call Audio Helper (Accessibility)")
-                        }
-                        Text(
-                            text = "If Accessibility turns off or is greyed out on Android 13–15: open App Info -> 3 dots (top right) -> Allow restricted settings, and set Battery to Unrestricted.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(
-                                    CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_app_info_button"),
-                        ) {
-                            Text("Open App Info (Restricted Settings / Autostart)")
-                        }
-                    }
-
                     Spacer(modifier = Modifier.height(6.dp))
                     Button(
                         onClick = { activity?.moveTaskToBack(true) },
@@ -290,6 +245,14 @@ fun BackgroundAgentScreen(
                     }
                 }
             }
+
+            PermissionSetupCard(
+                compatibility = compatibility,
+                isPostEnrollment = true,
+                onRequestRuntimePermissions = {
+                    permissionLauncher.launch(DeviceCompatibilityInspector.requiredRuntimePermissions())
+                },
+            )
         }
     }
 

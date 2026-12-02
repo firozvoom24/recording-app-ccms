@@ -39,13 +39,18 @@ class CallMonitorService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = buildDisclosureNotification()
+        val callActive = intent?.getBooleanExtra(EXTRA_CALL_ACTIVE, false) == true
+        val notification = buildDisclosureNotification(callActive)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val hasMicPermission = ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
-            val primaryType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPermission) {
+            val primaryType = if (
+                callActive &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                hasMicPermission
+            ) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -135,7 +140,7 @@ class CallMonitorService : Service() {
         _isRunning.value = false
     }
 
-    private fun buildDisclosureNotification(): Notification {
+    private fun buildDisclosureNotification(callActive: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -145,8 +150,16 @@ class CallMonitorService : Service() {
         )
         return NotificationCompat.Builder(this, CcmsApplication.CHANNEL_MONITORING)
             .setSmallIcon(R.mipmap.ic_launcher_round)
-            .setContentTitle("CCMS Compliance Monitoring Active")
-            .setContentText("Enterprise call metadata & encrypted sync engine standing by")
+            .setContentTitle(
+                if (callActive) "CCMS Call Recording Active" else "CCMS Compliance Monitoring Active",
+            )
+            .setContentText(
+                if (callActive) {
+                    "Encrypting active call audio for company compliance"
+                } else {
+                    "Enterprise call metadata & encrypted sync engine standing by"
+                },
+            )
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -168,6 +181,7 @@ class CallMonitorService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.example.action.STOP_CALL_MONITOR"
+        const val EXTRA_CALL_ACTIVE = "com.example.extra.CALL_ACTIVE"
         private const val NOTIFICATION_ID = 4102
 
         private val _isRunning = MutableStateFlow(false)

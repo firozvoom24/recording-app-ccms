@@ -67,8 +67,12 @@ class CcmsCallAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun openAccessibilitySettingsIntent(): Intent {
+        fun openAccessibilitySettingsIntent(context: Context? = null): Intent {
             return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                if (context != null) {
+                    val component = ComponentName(context, CcmsCallAccessibilityService::class.java).flattenToString()
+                    putExtra(":settings:fragment_args_key", component)
+                }
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
@@ -92,6 +96,76 @@ class CcmsCallAccessibilityService : AccessibilityService() {
                 data = Uri.parse("package:${context.packageName}")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+        }
+
+        fun openXiaomiBatteryNoRestrictions(context: Context) {
+            val appLabel = runCatching {
+                val ai = context.applicationInfo
+                context.packageManager.getApplicationLabel(ai).toString()
+            }.getOrDefault("CCMS Agent")
+
+            val candidates = listOf(
+                Intent().apply {
+                    component = ComponentName(
+                        "com.miui.powerkeeper",
+                        "com.miui.powerkeeper.ui.HiddenAppsConfigActivity",
+                    )
+                    putExtra("package_name", context.packageName)
+                    putExtra("package_label", appLabel)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                openAppInfoSettingsIntent(context),
+            )
+            launchFirstResolved(context, candidates)
+        }
+
+        fun openXiaomiAutostart(context: Context) {
+            val candidates = listOf(
+                Intent().apply {
+                    component = ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.autostart.AutoStartManagementActivity",
+                    )
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                Intent("miui.intent.action.OP_AUTO_START").apply {
+                    addCategory(Intent.CATEGORY_DEFAULT)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                openAppInfoSettingsIntent(context),
+            )
+            launchFirstResolved(context, candidates)
+        }
+
+        fun openAutoRevokeOrAppInfo(context: Context) {
+            val candidates = mutableListOf<Intent>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                candidates.add(
+                    Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                )
+            }
+            candidates.add(openAppInfoSettingsIntent(context))
+            launchFirstResolved(context, candidates)
+        }
+
+        private fun launchFirstResolved(context: Context, candidates: List<Intent>) {
+            for (intent in candidates) {
+                try {
+                    if (intent.resolveActivity(context.packageManager) != null) {
+                        context.startActivity(intent)
+                        return
+                    }
+                } catch (_: Exception) {
+                    // Try next fallback
+                }
+            }
+            runCatching { context.startActivity(openAppInfoSettingsIntent(context)) }
         }
     }
 }

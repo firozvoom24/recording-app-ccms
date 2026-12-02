@@ -19,20 +19,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -60,11 +55,10 @@ import com.example.R
 import com.example.data.local.entity.DeviceEntity
 import com.example.recording.DeviceCompatibilityInspector
 import com.example.recording.DeviceCompatibilityReport
-import com.example.telephony.CcmsCallAccessibilityService
 import com.example.ui.ActionFeedback
 import com.example.ui.components.FeedbackBanner
+import com.example.ui.components.PermissionSetupCard
 import com.example.ui.components.StatusPill
-import com.example.ui.theme.StatusVerifiedEmerald
 import com.example.ui.theme.StatusWarningAmber
 
 @Composable
@@ -80,7 +74,6 @@ fun ConsentAndEnrollScreen(
     var oneTimeToken by remember { mutableStateOf("") }
     val consentAccepted = device?.consentAccepted == true
     val clipboardManager = LocalClipboardManager.current
-    val context = LocalContext.current
 
     val runtimePerms = remember(compatibility) {
         compatibility.permissions.filter { !it.privilegedSystemOnly }
@@ -157,167 +150,14 @@ fun ConsentAndEnrollScreen(
 
             FeedbackBanner(feedback = feedback, onDismiss = onDismissFeedback)
 
-            // 1. Permissions
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.VerifiedUser,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "1. Required Permissions",
-                                style = MaterialTheme.typography.titleLarge,
-                            )
-                        }
-                        StatusPill(
-                            label = if (allRuntimeGranted) "GRANTED" else "REQUIRED",
-                            color = if (allRuntimeGranted) StatusVerifiedEmerald else StatusWarningAmber,
-                        )
-                    }
-
-                    runtimePerms.forEach { perm ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (perm.granted) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-                                contentDescription = null,
-                                tint = if (perm.granted) StatusVerifiedEmerald else StatusWarningAmber,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = perm.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            permissionLauncher.launch(DeviceCompatibilityInspector.requiredRuntimePermissions())
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("grant_permissions_button"),
-                    ) {
-                        Text(if (allRuntimeGranted) "Permissions Granted" else "Grant Required Permissions")
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (compatibility.isAccessibilityHelperEnabled) {
-                                Icons.Filled.CheckCircle
-                            } else {
-                                Icons.Filled.Warning
-                            },
-                            contentDescription = null,
-                            tint = if (compatibility.isAccessibilityHelperEnabled) {
-                                StatusVerifiedEmerald
-                            } else {
-                                StatusWarningAmber
-                            },
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = if (compatibility.isAccessibilityHelperEnabled) {
-                                "Call Audio Helper (Accessibility): Enabled"
-                            } else {
-                                "Call Audio Helper (Accessibility): Recommended for Android 12–15 recording"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    if (!compatibility.isAccessibilityHelperEnabled && !compatibility.hasCaptureAudioOutput) {
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(CcmsCallAccessibilityService.openAccessibilitySettingsIntent())
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_accessibility_button"),
-                        ) {
-                            Text("Enable Call Audio Helper (Accessibility)")
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (compatibility.isBatteryOptimizationIgnored) {
-                                Icons.Filled.CheckCircle
-                            } else {
-                                Icons.Filled.Warning
-                            },
-                            contentDescription = null,
-                            tint = if (compatibility.isBatteryOptimizationIgnored) {
-                                StatusVerifiedEmerald
-                            } else {
-                                StatusWarningAmber
-                            },
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = if (compatibility.isBatteryOptimizationIgnored) {
-                                "Battery Optimization: Unrestricted (Protected)"
-                            } else {
-                                "Battery Optimization: Set to Unrestricted so Audio Helper stays ON"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    if (!compatibility.isBatteryOptimizationIgnored) {
-                        OutlinedButton(
-                            onClick = {
-                                try {
-                                    context.startActivity(
-                                        CcmsCallAccessibilityService.openBatteryOptimizationSettingsIntent(context),
-                                    )
-                                } catch (_: Exception) {
-                                    context.startActivity(
-                                        CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("setup_battery_optimization_button"),
-                        ) {
-                            Text("Set Battery to Unrestricted")
-                        }
-                    }
-                }
-            }
+            // 1. Simplified Guided Permissions, Battery & Call Audio Helper Setup
+            PermissionSetupCard(
+                compatibility = compatibility,
+                isPostEnrollment = false,
+                onRequestRuntimePermissions = {
+                    permissionLauncher.launch(DeviceCompatibilityInspector.requiredRuntimePermissions())
+                },
+            )
 
             // 2. Consent
             Surface(

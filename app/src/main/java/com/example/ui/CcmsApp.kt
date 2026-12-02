@@ -102,6 +102,7 @@ fun CcmsApp(
                         diagnosticReport = diagnosticReport,
                         feedback = feedback,
                         onDismissFeedback = viewModel::clearFeedback,
+                        onPermissionsUpdated = viewModel::refreshDiagnostics,
                         onSyncNow = viewModel::triggerSyncNow,
                         onRunUploadDiagnostics = viewModel::runUploadDiagnostics,
                         onDismissDiagnosticReport = viewModel::dismissDiagnosticReport,

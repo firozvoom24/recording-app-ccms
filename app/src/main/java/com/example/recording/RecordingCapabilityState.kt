@@ -34,6 +34,8 @@ data class DeviceCompatibilityReport(
     val hasCaptureAudioOutput: Boolean,
     val isAccessibilityHelperEnabled: Boolean = false,
     val isBatteryOptimizationIgnored: Boolean = false,
+    val isXiaomiHyperOs: Boolean = false,
+    val isAutoRevokeExempt: Boolean = true,
     val hasVerifiedTwoWayHardwareTest: Boolean,
     val capabilityState: RecordingCapabilityState,
     val technicalReason: String,
@@ -52,6 +54,8 @@ data class DeviceCompatibilityReport(
         appendLine("- Privileged CAPTURE_AUDIO_OUTPUT: $hasCaptureAudioOutput")
         appendLine("- Accessibility Call Audio Helper: $isAccessibilityHelperEnabled")
         appendLine("- Battery Optimization Unrestricted: $isBatteryOptimizationIgnored")
+        appendLine("- Auto-Revoke / Pause Unused Exempt: $isAutoRevokeExempt")
+        appendLine("- Xiaomi / HyperOS Device: $isXiaomiHyperOs")
         appendLine("- Verified 2-Way Call Audio Test: $hasVerifiedTwoWayHardwareTest")
         appendLine("- Capability State: $capabilityState")
         appendLine("- Technical Reason: $technicalReason")
