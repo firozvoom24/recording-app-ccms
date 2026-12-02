@@ -14,6 +14,12 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
+import {
+  attachCallAudioProcessor,
+  renderCleanedWavBlob,
+  type CallAudioProcessor,
+  type VoiceBoostPreset,
+} from '../utils/audioNoiseFilter';
 import type {
   DeviceRecord,
   RecordingFilter,
@@ -79,22 +85,18 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(0);
 
-  // Audio player & Web Audio voice leveler state
+  // Audio player & Web Audio noise filter + voice leveler state
   const [activeRec, setActiveRec] = useState<RecordingSummary | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioLoading, setAudioLoading] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [noiseReductionEnabled, setNoiseReductionEnabled] = useState(true);
   const [voiceBoostEnabled, setVoiceBoostEnabled] = useState(true);
-  const [boostPreset, setBoostPreset] = useState<'normal' | 'strong' | 'max'>('strong');
+  const [boostPreset, setBoostPreset] = useState<VoiceBoostPreset>('normal');
+  const [cleaningDownload, setCleaningDownload] = useState(false);
   const previousUrlRef = useRef<string | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
-  const webAudioRef = useRef<{
-    element: HTMLAudioElement;
-    ctx: AudioContext;
-    dryGain: GainNode;
-    wetGain: GainNode;
-    makeupGain: GainNode;
-  } | null>(null);
+  const processorRef = useRef<{ element: HTMLAudioElement; instance: CallAudioProcessor } | null>(null);
 
   // Storage & upload diagnostics state
   const [diagOpen, setDiagOpen] = useState(false);
@@ -103,104 +105,48 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [diagError, setDiagError] = useState<string | null>(null);
 
   const closeWebAudio = useCallback(() => {
-    const graph = webAudioRef.current;
-    webAudioRef.current = null;
-    if (graph) {
-      void graph.ctx.close().catch(() => {});
-    }
+    const cur = processorRef.current;
+    processorRef.current = null;
+    cur?.instance.dispose();
   }, []);
-
-  const syncWebAudioGains = useCallback(
-    (enabled: boolean, preset: 'normal' | 'strong' | 'max') => {
-      const graph = webAudioRef.current;
-      if (!graph) return;
-      const now = graph.ctx.currentTime;
-      const makeup = preset === 'max' ? 4.4 : preset === 'strong' ? 3.0 : 1.9;
-      graph.makeupGain.gain.setTargetAtTime(makeup, now, 0.02);
-      graph.wetGain.gain.setTargetAtTime(enabled ? 1 : 0, now, 0.02);
-      graph.dryGain.gain.setTargetAtTime(enabled ? 0 : 1, now, 0.02);
-    },
-    []
-  );
 
   const ensureWebAudioAttached = useCallback(() => {
     const el = audioElRef.current;
     if (!el) return;
-    const existing = webAudioRef.current;
+    const existing = processorRef.current;
     if (existing && existing.element === el) {
-      if (existing.ctx.state === 'suspended') {
-        void existing.ctx.resume().catch(() => {});
-      }
-      syncWebAudioGains(voiceBoostEnabled, boostPreset);
+      existing.instance.resumeIfNeeded();
+      existing.instance.updateSettings({
+        noiseReduction: noiseReductionEnabled,
+        voiceBoost: voiceBoostEnabled,
+        preset: boostPreset,
+      });
       return;
     }
     if (existing) {
       closeWebAudio();
     }
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
     try {
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaElementSource(el);
-
-      const dryGain = ctx.createGain();
-      dryGain.gain.value = voiceBoostEnabled ? 0 : 1;
-      source.connect(dryGain);
-      dryGain.connect(ctx.destination);
-
-      const hpFilter = ctx.createBiquadFilter();
-      hpFilter.type = 'highpass';
-      hpFilter.frequency.value = 120;
-      hpFilter.Q.value = 0.7;
-
-      const voiceEq = ctx.createBiquadFilter();
-      voiceEq.type = 'peaking';
-      voiceEq.frequency.value = 1850;
-      voiceEq.Q.value = 1.05;
-      voiceEq.gain.value = 5.5;
-
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -36;
-      compressor.knee.value = 20;
-      compressor.ratio.value = 10;
-      compressor.attack.value = 0.004;
-      compressor.release.value = 0.16;
-
-      const makeupGain = ctx.createGain();
-      makeupGain.gain.value = boostPreset === 'max' ? 4.4 : boostPreset === 'strong' ? 3.0 : 1.9;
-
-      const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -2;
-      limiter.knee.value = 0;
-      limiter.ratio.value = 20;
-      limiter.attack.value = 0.001;
-      limiter.release.value = 0.08;
-
-      const wetGain = ctx.createGain();
-      wetGain.gain.value = voiceBoostEnabled ? 1 : 0;
-
-      source.connect(hpFilter);
-      hpFilter.connect(voiceEq);
-      voiceEq.connect(compressor);
-      compressor.connect(makeupGain);
-      makeupGain.connect(limiter);
-      limiter.connect(wetGain);
-      wetGain.connect(ctx.destination);
-
-      webAudioRef.current = { element: el, ctx, dryGain, wetGain, makeupGain };
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
+      const instance = attachCallAudioProcessor(el, {
+        noiseReduction: noiseReductionEnabled,
+        voiceBoost: voiceBoostEnabled,
+        preset: boostPreset,
+      });
+      if (instance) {
+        processorRef.current = { element: el, instance };
       }
     } catch {
       // Fallback safely to native <audio> playback
     }
-  }, [boostPreset, closeWebAudio, syncWebAudioGains, voiceBoostEnabled]);
+  }, [boostPreset, closeWebAudio, noiseReductionEnabled, voiceBoostEnabled]);
 
   useEffect(() => {
-    syncWebAudioGains(voiceBoostEnabled, boostPreset);
-  }, [boostPreset, syncWebAudioGains, voiceBoostEnabled]);
+    processorRef.current?.instance.updateSettings({
+      noiseReduction: noiseReductionEnabled,
+      voiceBoost: voiceBoostEnabled,
+      preset: boostPreset,
+    });
+  }, [boostPreset, noiseReductionEnabled, voiceBoostEnabled]);
 
   const cleanupAudioUrl = useCallback(() => {
     closeWebAudio();
@@ -622,11 +568,18 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <button
+                className={`btn btn-sm ${noiseReductionEnabled ? 'btn-primary' : ''}`}
+                onClick={() => setNoiseReductionEnabled((v) => !v)}
+                title="Remove background hiss, room chatter & mic rumble (240Hz-3.6kHz voice filter + noise gate)"
+              >
+                Noise Filter: {noiseReductionEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
                 className={`btn btn-sm ${voiceBoostEnabled ? 'btn-primary' : ''}`}
                 onClick={() => setVoiceBoostEnabled((v) => !v)}
-                title="Compress loud dialer peaks and boost quiet remote caller speech clarity"
+                title="Balance loud dialer peaks and boost quiet remote caller speech clarity"
               >
-                Remote Voice Boost: {voiceBoostEnabled ? 'ON' : 'OFF'}
+                Voice Boost: {voiceBoostEnabled ? 'ON' : 'OFF'}
               </button>
               {voiceBoostEnabled && (
                 <select
@@ -634,22 +587,53 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                   className="select"
                   style={{ width: 'auto', minHeight: 30, padding: '4px 10px', fontSize: 12 }}
                   value={boostPreset}
-                  onChange={(e) => setBoostPreset(e.target.value as 'normal' | 'strong' | 'max')}
+                  onChange={(e) => setBoostPreset(e.target.value as VoiceBoostPreset)}
                 >
-                  <option value="normal">Boost: Mild</option>
-                  <option value="strong">Boost: Strong</option>
-                  <option value="max">Boost: Max</option>
+                  <option value="normal">Clean Balanced</option>
+                  <option value="strong">Strong Caller Boost</option>
+                  <option value="max">Max Quiet Caller</option>
                 </select>
               )}
               {audioUrl && (
-                <a
-                  className="btn btn-sm"
-                  href={audioUrl}
-                  download={`recording-${activeRec.recording_uuid}.${activeRec.mime_type === 'audio/mp4' ? 'm4a' : 'audio'}`}
-                >
-                  <Download size={13} />
-                  Download
-                </a>
+                <>
+                  <button
+                    className="btn btn-sm"
+                    disabled={cleaningDownload}
+                    onClick={async () => {
+                      if (!audioUrl || !activeRec) return;
+                      setCleaningDownload(true);
+                      try {
+                        const wav = await renderCleanedWavBlob(audioUrl, {
+                          noiseReduction: true,
+                          voiceBoost: voiceBoostEnabled,
+                          preset: boostPreset,
+                        });
+                        const dlUrl = URL.createObjectURL(wav);
+                        const a = document.createElement('a');
+                        a.href = dlUrl;
+                        a.download = `clean-recording-${activeRec.recording_uuid}.wav`;
+                        a.click();
+                        window.setTimeout(() => URL.revokeObjectURL(dlUrl), 5000);
+                      } catch (err) {
+                        setAudioError(err instanceof Error ? err.message : 'Failed to render cleaned audio');
+                      } finally {
+                        setCleaningDownload(false);
+                      }
+                    }}
+                    title="Download noise-reduced & voice-leveled WAV audio"
+                  >
+                    <Download size={13} />
+                    {cleaningDownload ? 'Cleaning...' : 'Clean WAV'}
+                  </button>
+                  <a
+                    className="btn btn-sm"
+                    href={audioUrl}
+                    download={`recording-${activeRec.recording_uuid}.${activeRec.mime_type === 'audio/mp4' ? 'm4a' : 'audio'}`}
+                  >
+                    <Download size={13} />
+                    Original
+                  </a>
+                </>
               )}
               <button
                 className="btn btn-sm"
