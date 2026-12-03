@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Minimize
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,10 +47,11 @@ import com.example.recording.DeviceCompatibilityReport
 import com.example.ui.ActionFeedback
 import com.example.ui.components.FeedbackBanner
 import com.example.ui.components.KeyValueRow
+import com.example.ui.components.OptionalAudioBatteryDialog
 import com.example.ui.components.PermissionSetupCard
 import com.example.ui.components.StatusPill
-import com.example.ui.components.capabilityColor
 import com.example.ui.components.formatUtcTimestamp
+import com.example.ui.components.hasCoreRecordingPermissions
 import com.example.ui.theme.StatusVerifiedEmerald
 import com.example.ui.theme.StatusWarningAmber
 
@@ -75,8 +77,9 @@ fun BackgroundAgentScreen(
     ) {
         onPermissionsUpdated()
     }
+    var showOptionalSettingsDialog by remember { mutableStateOf(false) }
     var showCompatibilityDialog by remember { mutableStateOf(false) }
-    val capColor = capabilityColor(compatibility.capabilityState)
+    val coreGranted = remember(compatibility) { hasCoreRecordingPermissions(compatibility) }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -115,13 +118,13 @@ fun BackgroundAgentScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = "Background agent active",
-                                tint = StatusVerifiedEmerald,
+                                contentDescription = "Call recording active",
+                                tint = if (coreGranted) StatusVerifiedEmerald else StatusWarningAmber,
                                 modifier = Modifier.size(28.dp),
                             )
                             Column {
                                 Text(
-                                    text = "Running in Background",
+                                    text = if (coreGranted) "Call Recorder Ready" else "Permissions Needed",
                                     style = MaterialTheme.typography.titleLarge,
                                 )
                                 Text(
@@ -132,47 +135,24 @@ fun BackgroundAgentScreen(
                             }
                         }
                         StatusPill(
-                            label = if (monitoringRunning) "ACTIVE" else "STANDBY",
-                            color = if (monitoringRunning) StatusVerifiedEmerald else StatusWarningAmber,
+                            label = if (monitoringRunning && coreGranted) "ACTIVE" else if (coreGranted) "READY" else "ACTION",
+                            color = if (coreGranted) StatusVerifiedEmerald else StatusWarningAmber,
                         )
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    KeyValueRow("Background Monitor", if (monitoringRunning) "Running (Foreground Notification)" else "Scheduled via Receiver/WorkManager")
-                    KeyValueRow("Recording Capability", compatibility.capabilityState.name)
                     KeyValueRow(
-                        "Call Audio Helper",
-                        if (compatibility.hasCaptureAudioOutput) {
-                            "System Privileged (VOICE_CALL)"
-                        } else if (compatibility.isAccessibilityHelperEnabled) {
-                            "Enabled (Accessibility)"
-                        } else {
-                            "Off (Mic Fallback)"
-                        },
+                        "Call Recording",
+                        if (!coreGranted) "Waiting for Phone & Mic permission"
+                        else if (monitoringRunning) "Active (Automatic)"
+                        else "Ready (Starts on Call)",
                     )
+                    KeyValueRow("Calls Recorded", metrics.totalCalls.toString())
                     KeyValueRow(
-                        "Battery Protection",
-                        if (compatibility.isBatteryOptimizationIgnored) {
-                            "Unrestricted (Protected)"
-                        } else {
-                            "Optimized (May kill Helper)"
-                        },
+                        "Pending Uploads",
+                        if (metrics.pendingUploads == 0) "All synced" else "${metrics.pendingUploads} waiting",
                     )
-                    KeyValueRow("Pending Uploads", metrics.pendingUploads.toString())
                     KeyValueRow("Last Sync", formatUtcTimestamp(device?.lastSyncUtc), monospace = true)
-                    KeyValueRow("Last Heartbeat", formatUtcTimestamp(device?.lastHeartbeatUtc), monospace = true)
-
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = capColor.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, capColor.copy(alpha = 0.45f)),
-                    ) {
-                        Text(
-                            text = "${compatibility.capabilityState.name}: ${compatibility.technicalReason}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
 
                     if (metrics.pendingUploads > 0 || !latestSyncError.isNullOrBlank()) {
                         Surface(
@@ -183,7 +163,7 @@ fun BackgroundAgentScreen(
                             val msg = if (!latestSyncError.isNullOrBlank()) {
                                 "Last upload sync error: $latestSyncError"
                             } else {
-                                "${metrics.pendingUploads} item(s) waiting to upload — tap Sync to upload immediately."
+                                "${metrics.pendingUploads} call recording(s) waiting to upload — tap Sync Now."
                             }
                             Text(
                                 text = msg,
@@ -220,40 +200,45 @@ fun BackgroundAgentScreen(
                         ) {
                             Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.size(6.dp))
-                            Text("Sync")
+                            Text("Sync Now")
                         }
                         OutlinedButton(
-                            onClick = { showCompatibilityDialog = true },
+                            onClick = { showOptionalSettingsDialog = true },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
-                                .testTag("compatibility_details_button"),
+                                .testTag("optional_settings_button"),
                         ) {
-                            Text("Device Status")
+                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Settings")
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = onRunUploadDiagnostics,
-                        enabled = feedback !is ActionFeedback.Loading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("upload_diagnostics_button"),
-                    ) {
-                        Text("Run Upload Diagnostics (Phone + Server)")
                     }
                 }
             }
 
-            PermissionSetupCard(
-                compatibility = compatibility,
-                isPostEnrollment = true,
-                onRequestRuntimePermissions = {
-                    permissionLauncher.launch(DeviceCompatibilityInspector.requiredRuntimePermissions())
-                },
-            )
+            if (!coreGranted) {
+                PermissionSetupCard(
+                    compatibility = compatibility,
+                    isPostEnrollment = true,
+                    onRequestRuntimePermissions = {
+                        permissionLauncher.launch(DeviceCompatibilityInspector.requiredRuntimePermissions())
+                    },
+                )
+            }
         }
+    }
+
+    if (showOptionalSettingsDialog) {
+        OptionalAudioBatteryDialog(
+            compatibility = compatibility,
+            onDismiss = { showOptionalSettingsDialog = false },
+            onRequestRuntimePermissions = {
+                permissionLauncher.launch(DeviceCompatibilityInspector.requiredRuntimePermissions())
+            },
+            onRunUploadDiagnostics = onRunUploadDiagnostics,
+            onShowDeviceReport = { showCompatibilityDialog = true },
+        )
     }
 
     if (showCompatibilityDialog) {
@@ -261,10 +246,12 @@ fun BackgroundAgentScreen(
             onDismissRequest = { showCompatibilityDialog = false },
             title = { Text("Device Compatibility") },
             text = {
-                Text(
-                    text = compatibility.toMarkdownReport(),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = compatibility.toMarkdownReport(),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = { showCompatibilityDialog = false }) {

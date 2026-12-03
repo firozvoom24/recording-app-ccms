@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.Manifest
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,14 +10,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Hearing
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -25,10 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -40,6 +40,16 @@ import com.example.telephony.CcmsCallAccessibilityService
 import com.example.ui.theme.StatusVerifiedEmerald
 import com.example.ui.theme.StatusWarningAmber
 
+fun hasCoreRecordingPermissions(compatibility: DeviceCompatibilityReport): Boolean {
+    val core = setOf(
+        Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.RECORD_AUDIO,
+    )
+    return compatibility.permissions
+        .filter { it.permission in core }
+        .all { it.granted }
+}
+
 @Composable
 fun PermissionSetupCard(
     compatibility: DeviceCompatibilityReport,
@@ -47,21 +57,15 @@ fun PermissionSetupCard(
     onRequestRuntimePermissions: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val runtimePerms = remember(compatibility) {
-        compatibility.permissions.filter { !it.privilegedSystemOnly }
-    }
-    val allRuntimeGranted = runtimePerms.all { it.granted }
-    val batteryReady = compatibility.isBatteryOptimizationIgnored
-    val audioHelperReady = compatibility.hasCaptureAudioOutput || compatibility.isAccessibilityHelperEnabled
-    val autoRevokeReady = compatibility.isAutoRevokeExempt
-
-    val missingSteps = listOf(allRuntimeGranted, batteryReady, audioHelperReady).count { !it }
-    var showXiaomiAdvanced by remember(compatibility.isAccessibilityHelperEnabled, batteryReady) {
-        mutableStateOf(
-            compatibility.isXiaomiHyperOs && (!audioHelperReady || !batteryReady || !isPostEnrollment),
+    val basicPerms = remember(compatibility) {
+        val essentials = setOf(
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.RECORD_AUDIO,
         )
+        compatibility.permissions.filter { it.permission in essentials }
     }
+    val allCoreGranted = remember(compatibility) { hasCoreRecordingPermissions(compatibility) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -71,7 +75,7 @@ fun PermissionSetupCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -92,231 +96,54 @@ fun PermissionSetupCard(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = if (isPostEnrollment) "Permissions & Background Guard" else "1. Guided App Setup",
+                        text = if (isPostEnrollment) "Recording Permissions" else "1. Basic Permissions",
                         style = MaterialTheme.typography.titleLarge,
                     )
                 }
                 StatusPill(
-                    label = if (missingSteps == 0) "READY" else "$missingSteps STEP${if (missingSteps > 1) "S" else ""} LEFT",
-                    color = if (missingSteps == 0) StatusVerifiedEmerald else StatusWarningAmber,
+                    label = if (allCoreGranted) "READY" else "REQUIRED",
+                    color = if (allCoreGranted) StatusVerifiedEmerald else StatusWarningAmber,
                 )
             }
 
-            // STEP 1: Runtime Phone & Audio Permissions
-            StepStatusRow(
-                done = allRuntimeGranted,
-                title = "Step 1 · Phone, Call Log, Audio & Notifications",
-                subtitle = if (allRuntimeGranted) {
-                    "All required runtime permissions granted"
-                } else {
-                    val missing = runtimePerms.filter { !it.granted }.joinToString(", ") { it.label }
-                    "Missing: $missing"
-                },
-            )
-            if (!allRuntimeGranted || !isPostEnrollment) {
-                if (!allRuntimeGranted) {
-                    Button(
-                        onClick = onRequestRuntimePermissions,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("grant_permissions_button"),
-                    ) {
-                        Text("1. Grant Phone & Audio Permissions")
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onRequestRuntimePermissions,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("grant_permissions_button"),
-                    ) {
-                        Text("1. Phone & Audio Permissions Granted")
-                    }
+            basicPerms.forEach { perm ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (perm.granted) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (perm.granted) StatusVerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = perm.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
 
-            // STEP 2: Unrestricted Battery Optimization
-            StepStatusRow(
-                done = batteryReady,
-                title = "Step 2 · Battery Unrestricted (Keep Helper Alive)",
-                subtitle = if (batteryReady) {
-                    "Android battery optimization is Unrestricted"
-                } else {
-                    "Tap below and choose Allow so OS does not kill background recording"
-                },
-            )
-            if (!batteryReady) {
+            if (!allCoreGranted) {
                 Button(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                CcmsCallAccessibilityService.openBatteryOptimizationSettingsIntent(context),
-                            )
-                        }.onFailure {
-                            context.startActivity(
-                                CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
-                            )
-                        }
-                    },
+                    onClick = onRequestRuntimePermissions,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .testTag(if (isPostEnrollment) "disable_battery_optimization_button" else "setup_battery_optimization_button"),
+                        .testTag("grant_permissions_button"),
                 ) {
-                    Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text("2. Allow Unrestricted Battery")
+                    Text("Allow Permissions")
                 }
-            }
-
-            // Xiaomi HyperOS / MIUI Anti-Kill Guard
-            if (compatibility.isXiaomiHyperOs) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = StatusWarningAmber.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, StatusWarningAmber.copy(alpha = 0.35f)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Security,
-                                    contentDescription = null,
-                                    tint = StatusWarningAmber,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "Xiaomi HyperOS / MIUI Keep-Alive",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            TextButton(
-                                onClick = { showXiaomiAdvanced = !showXiaomiAdvanced },
-                                modifier = Modifier.testTag("toggle_xiaomi_guard_button"),
-                            ) {
-                                Text(if (showXiaomiAdvanced) "Hide" else "Setup")
-                            }
-                        }
-                        if (showXiaomiAdvanced) {
-                            Text(
-                                text = "HyperOS disables Accessibility Helper after a few minutes unless Background Autostart is ON and Battery Saver is set to No restrictions.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OutlinedButton(
-                                onClick = { CcmsCallAccessibilityService.openXiaomiAutostart(context) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("xiaomi_autostart_button"),
-                            ) {
-                                Text("Enable Background Autostart")
-                            }
-                            OutlinedButton(
-                                onClick = { CcmsCallAccessibilityService.openXiaomiBatteryNoRestrictions(context) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("xiaomi_battery_no_restrictions_button"),
-                            ) {
-                                Text("Set HyperOS Battery -> No Restrictions")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!autoRevokeReady) {
+            } else {
                 OutlinedButton(
-                    onClick = { CcmsCallAccessibilityService.openAutoRevokeOrAppInfo(context) },
+                    onClick = onRequestRuntimePermissions,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .testTag("disable_auto_revoke_button"),
+                        .testTag("grant_permissions_button"),
                 ) {
-                    Text("Turn OFF 'Pause app activity if unused'")
-                }
-            }
-
-            // STEP 3: Call Audio Helper (Accessibility) + Restricted Settings Guide
-            StepStatusRow(
-                done = audioHelperReady,
-                title = "Step 3 · Call Audio Helper (Accessibility)",
-                subtitle = when {
-                    compatibility.hasCaptureAudioOutput -> "System CAPTURE_AUDIO_OUTPUT active"
-                    compatibility.isAccessibilityHelperEnabled -> "CCMS Call Audio Helper is ON"
-                    else -> "Required on Android 12–15 so call audio captures reliably"
-                },
-            )
-
-            if (!audioHelperReady) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = if (compatibility.isXiaomiHyperOs) {
-                                "If you see 'Controlled by restricted setting' or 'App was denied access':\n1) Tap 'B. Open Accessibility' once (then tap Close)\n2) Tap 'A. Allow Restricted Settings' -> scroll to bottom (or ⋮) -> enable 'Allow restricted settings'\n3) Tap 'B. Open Accessibility' again -> turn ON CCMS Call Audio Helper."
-                            } else {
-                                "If Accessibility shows 'Restricted setting': first tap 'A. Allow Restricted Settings' -> tap ⋮ (top right) -> 'Allow restricted settings', then tap 'B. Open Accessibility'."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(
-                                    CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("unlock_restricted_settings_button"),
-                        ) {
-                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text("A. Allow Restricted Settings (App Info)")
-                        }
-                        Button(
-                            onClick = {
-                                context.startActivity(
-                                    CcmsCallAccessibilityService.openAccessibilitySettingsIntent(context),
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag(if (isPostEnrollment) "enable_accessibility_helper_button" else "open_accessibility_button"),
-                        ) {
-                            Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text("B. Open Accessibility -> Call Audio Helper")
-                        }
-                    }
+                    Text("Permissions Granted")
                 }
             }
         }
@@ -324,35 +151,160 @@ fun PermissionSetupCard(
 }
 
 @Composable
-private fun StepStatusRow(
-    done: Boolean,
-    title: String,
-    subtitle: String,
+fun OptionalAudioBatteryDialog(
+    compatibility: DeviceCompatibilityReport,
+    onDismiss: () -> Unit,
+    onRequestRuntimePermissions: () -> Unit,
+    onRunUploadDiagnostics: () -> Unit,
+    onShowDeviceReport: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(
-            imageVector = if (done) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-            contentDescription = if (done) "Completed" else "Action needed",
-            tint = if (done) StatusVerifiedEmerald else StatusWarningAmber,
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(18.dp),
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+    val context = LocalContext.current
+    val coreGranted = hasCoreRecordingPermissions(compatibility)
+    val batteryReady = compatibility.isBatteryOptimizationIgnored
+    val helperReady = compatibility.hasCaptureAudioOutput || compatibility.isAccessibilityHelperEnabled
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Audio & Battery Settings") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "These settings are optional. Use them only if background calls stop or remote voice is too quiet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (!coreGranted) {
+                    Button(
+                        onClick = onRequestRuntimePermissions,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("dialog_grant_permissions_button"),
+                    ) {
+                        Text("Allow Phone & Mic Permissions")
+                    }
+                }
+
+                if (!batteryReady) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    CcmsCallAccessibilityService.openBatteryOptimizationSettingsIntent(context),
+                                )
+                            }.onFailure {
+                                context.startActivity(
+                                    CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("disable_battery_optimization_button"),
+                    ) {
+                        Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Allow Unrestricted Battery")
+                    }
+                } else {
+                    Text(
+                        text = "Battery protection: Unrestricted",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = StatusVerifiedEmerald,
+                    )
+                }
+
+                if (compatibility.isXiaomiHyperOs) {
+                    OutlinedButton(
+                        onClick = { CcmsCallAccessibilityService.openXiaomiAutostart(context) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("xiaomi_autostart_button"),
+                    ) {
+                        Text("Xiaomi: Background Autostart")
+                    }
+                    OutlinedButton(
+                        onClick = { CcmsCallAccessibilityService.openXiaomiBatteryNoRestrictions(context) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("xiaomi_battery_no_restrictions_button"),
+                    ) {
+                        Text("Xiaomi: Battery No Restrictions")
+                    }
+                }
+
+                if (!helperReady) {
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(
+                                CcmsCallAccessibilityService.openAccessibilitySettingsIntent(context),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("enable_accessibility_helper_button"),
+                    ) {
+                        Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Optional: Call Audio Helper")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(
+                                CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("unlock_restricted_settings_button"),
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("App Info (Restricted Settings)")
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onRunUploadDiagnostics()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("upload_diagnostics_button"),
+                ) {
+                    Text("Run Upload Check (Phone + Server)")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onShowDeviceReport()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("compatibility_details_button"),
+                ) {
+                    Text("Technical Device Info")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        },
+    )
 }

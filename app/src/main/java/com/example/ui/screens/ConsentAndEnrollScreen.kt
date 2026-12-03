@@ -59,6 +59,7 @@ import com.example.ui.ActionFeedback
 import com.example.ui.components.FeedbackBanner
 import com.example.ui.components.PermissionSetupCard
 import com.example.ui.components.StatusPill
+import com.example.ui.components.hasCoreRecordingPermissions
 import com.example.ui.theme.StatusWarningAmber
 
 @Composable
@@ -75,10 +76,9 @@ fun ConsentAndEnrollScreen(
     val consentAccepted = device?.consentAccepted == true
     val clipboardManager = LocalClipboardManager.current
 
-    val runtimePerms = remember(compatibility) {
-        compatibility.permissions.filter { !it.privilegedSystemOnly }
+    val allRuntimeGranted = remember(compatibility) {
+        hasCoreRecordingPermissions(compatibility)
     }
-    val allRuntimeGranted = runtimePerms.all { it.granted }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -183,7 +183,7 @@ fun ConsentAndEnrollScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "This company-managed agent runs transparently in the background to monitor corporate cellular calls, encrypt eligible audio locally with Android Keystore AES-256-GCM, and synchronize records to your organization's backend.",
+                        text = "Allow automatic recording and secure upload of corporate calls for company compliance.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -198,7 +198,7 @@ fun ConsentAndEnrollScreen(
                             modifier = Modifier.testTag("consent_checkbox"),
                         )
                         Text(
-                            text = "I acknowledge and consent to company call compliance monitoring (DPDP-CCMS-2026.1).",
+                            text = "I agree to company call recording compliance.",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(start = 6.dp),

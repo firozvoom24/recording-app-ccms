@@ -47,7 +47,6 @@ class CallMonitorService : Service() {
                 Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
             val primaryType = if (
-                callActive &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 hasMicPermission
             ) {

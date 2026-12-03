@@ -39,11 +39,6 @@ class DeviceCompatibilityInspector(
         val recordAudioGranted = isGranted(Manifest.permission.RECORD_AUDIO)
         val readPhoneStateGranted = isGranted(Manifest.permission.READ_PHONE_STATE)
         val readCallLogGranted = isGranted(Manifest.permission.READ_CALL_LOG)
-        val readPhoneNumbersGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            isGranted(Manifest.permission.READ_PHONE_NUMBERS)
-        } else {
-            readPhoneStateGranted
-        }
         val postNotificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             isGranted(Manifest.permission.POST_NOTIFICATIONS)
         } else {
@@ -53,39 +48,33 @@ class DeviceCompatibilityInspector(
         val permissions = listOf(
             PermissionStatusItem(
                 permission = Manifest.permission.READ_PHONE_STATE,
-                label = "Phone State",
+                label = "Phone & Call Detection",
                 granted = readPhoneStateGranted,
-                requiredFor = "Detect cellular call ringing, off-hook, and idle states",
-            ),
-            PermissionStatusItem(
-                permission = Manifest.permission.RECORD_AUDIO,
-                label = "Microphone / Audio",
-                granted = recordAudioGranted,
-                requiredFor = "Required audio capture permission",
+                requiredFor = "Detect incoming and outgoing calls",
             ),
             PermissionStatusItem(
                 permission = Manifest.permission.READ_CALL_LOG,
-                label = "Call Log",
+                label = "Call Log (Caller Number)",
                 granted = readCallLogGranted,
-                requiredFor = "Resolve exact dialed and incoming caller phone numbers",
+                requiredFor = "Identify caller and receiver phone numbers",
             ),
             PermissionStatusItem(
-                permission = "android.permission.READ_PHONE_NUMBERS",
-                label = "Phone Numbers",
-                granted = readPhoneNumbersGranted,
-                requiredFor = "Identify device SIM mobile number (Caller/Receiver)",
+                permission = Manifest.permission.RECORD_AUDIO,
+                label = "Microphone (Call Audio)",
+                granted = recordAudioGranted,
+                requiredFor = "Record call audio",
             ),
             PermissionStatusItem(
                 permission = "android.permission.POST_NOTIFICATIONS",
-                label = "Notifications",
+                label = "Notifications (Optional)",
                 granted = postNotificationsGranted,
-                requiredFor = "Display transparent foreground call monitoring disclosure",
+                requiredFor = "Show background status notification",
             ),
             PermissionStatusItem(
                 permission = Manifest.permission.CAPTURE_AUDIO_OUTPUT,
-                label = "Capture Audio Output (System)",
+                label = "System Line Capture",
                 granted = captureAudioGranted,
-                requiredFor = "Privileged OEM VOICE_CALL capture (optional when Accessibility Helper is active)",
+                requiredFor = "Optional privileged OEM capture",
                 privilegedSystemOnly = true,
             ),
         )
@@ -233,9 +222,6 @@ class DeviceCompatibilityInspector(
                 Manifest.permission.READ_CALL_LOG,
                 Manifest.permission.RECORD_AUDIO,
             )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                list.add(Manifest.permission.READ_PHONE_NUMBERS)
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 list.add(Manifest.permission.POST_NOTIFICATIONS)
             }
