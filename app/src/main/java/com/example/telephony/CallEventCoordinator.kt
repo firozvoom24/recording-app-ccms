@@ -1,6 +1,7 @@
 package com.example.telephony
 
 import android.content.Context
+import android.media.AudioManager
 import com.example.data.local.entity.CallDirection
 import com.example.data.local.entity.RecordingEligibilityPolicy
 import com.example.data.local.entity.RecordingStatus
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 
 class CallEventCoordinator(
     private val context: Context,
@@ -27,6 +29,7 @@ class CallEventCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val transitionMutex = Mutex()
+    private val abortRecordingProbe = AtomicBoolean(false)
     private var lastBlockedStart: RecordingStartResult.Blocked? = null
 
     fun onCallScreened(phoneNumber: String?, direction: CallDirection, rejectedBySystem: Boolean = false) {
@@ -41,6 +44,7 @@ class CallEventCoordinator(
 
     suspend fun onTelephonyRingingSuspend(incomingNumber: String?, simSlotIndex: Int? = null) {
         transitionMutex.withLock {
+            abortRecordingProbe.set(false)
             val event = stateMachine.onTelephonyRinging(incomingNumber, simSlotIndex)
             if (event is CallTransitionEvent.CallStarted) {
                 if (recordingEngine.isRecording()) {
@@ -60,6 +64,7 @@ class CallEventCoordinator(
 
     suspend fun onTelephonyOffHookSuspend(numberHint: String? = null, simSlotIndex: Int? = null) {
         transitionMutex.withLock {
+            abortRecordingProbe.set(false)
             when (val event = stateMachine.onTelephonyOffHook(numberHint, simSlotIndex)) {
                 is CallTransitionEvent.CallStarted -> {
                     if (recordingEngine.isRecording()) {
@@ -79,12 +84,14 @@ class CallEventCoordinator(
     }
 
     fun onTelephonyIdle(rejectedHint: Boolean = false) {
+        abortRecordingProbe.set(true)
         scope.launch {
             onTelephonyIdleSuspend(rejectedHint)
         }
     }
 
     suspend fun onTelephonyIdleSuspend(rejectedHint: Boolean = false) {
+        abortRecordingProbe.set(true)
         transitionMutex.withLock {
             val event = stateMachine.onTelephonyIdle(rejectedHint)
             if (event !is CallTransitionEvent.CallFinished) {
@@ -231,13 +238,33 @@ class CallEventCoordinator(
             return
         }
 
-        when (val start = recordingEngine.startRecordingForCall(activeCall.callUuid)) {
+        // Promote foreground service to callActive=true (MICROPHONE type) BEFORE opening MediaRecorder
+        runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(context, callActive = true) }
+
+        // Allow telephony audio HAL routing (MODE_IN_CALL) to stabilize so initial mode-switch
+        // does not mute the newly opened MediaRecorder stream.
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        for (step in 0 until 4) {
+            if (abortRecordingProbe.get()) return
+            if (step > 0 && audioManager?.mode == AudioManager.MODE_IN_CALL) {
+                break
+            }
+            delay(140L)
+        }
+        if (abortRecordingProbe.get()) return
+
+        when (
+            val start = recordingEngine.startRecordingForCall(
+                callUuid = activeCall.callUuid,
+                shouldAbort = { abortRecordingProbe.get() },
+            )
+        ) {
             is RecordingStartResult.Started -> {
                 lastBlockedStart = null
-                runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(context, callActive = true) }
             }
             is RecordingStartResult.Blocked -> {
                 lastBlockedStart = start
+                runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(context, callActive = false) }
             }
         }
     }

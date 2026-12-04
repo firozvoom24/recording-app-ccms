@@ -34,6 +34,7 @@ fun CcmsApp(
     val compatibility by viewModel.compatibilityReport.collectAsStateWithLifecycle()
     val monitoringRunning by viewModel.monitoringRunning.collectAsStateWithLifecycle()
     val latestSyncError by viewModel.latestSyncError.collectAsStateWithLifecycle()
+    val latestRecordingFailure by viewModel.latestRecordingFailure.collectAsStateWithLifecycle()
     val diagnosticReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -99,6 +100,7 @@ fun CcmsApp(
                         compatibility = compatibility,
                         monitoringRunning = monitoringRunning,
                         latestSyncError = latestSyncError,
+                        latestRecordingFailure = latestRecordingFailure,
                         diagnosticReport = diagnosticReport,
                         feedback = feedback,
                         onDismissFeedback = viewModel::clearFeedback,

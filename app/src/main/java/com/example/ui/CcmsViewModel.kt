@@ -46,6 +46,9 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
     val latestSyncError: StateFlow<String?> = repository.latestSyncErrorFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val latestRecordingFailure: StateFlow<String?> = repository.latestRecordingFailureFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val metricsState: StateFlow<DashboardMetrics> = combine(
         combine(
             repository.totalCallsFlow,

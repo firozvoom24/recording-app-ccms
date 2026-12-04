@@ -92,6 +92,13 @@ class CcmsRepository(
     val pendingUploadsFlow: Flow<Int> = syncQueueDao.observePendingCount()
     val localStorageBytesFlow: Flow<Long> = recordingDao.observeLocalStorageBytes()
     val latestSyncErrorFlow: Flow<String?> = syncQueueDao.observeLatestSyncError()
+    val latestRecordingFailureFlow: Flow<String?> = recordingDao.observeLatestRecording().map { rec ->
+        if (rec != null && rec.status == RecordingStatus.FAILED.name && !rec.failureReason.isNullOrBlank()) {
+            rec.failureReason
+        } else {
+            null
+        }
+    }
 
     suspend fun hasPendingSyncItems(): Boolean =
         syncQueueDao.getPendingCount() > 0 || recordingDao.getUnconfirmedLocalRecordings().isNotEmpty()
@@ -339,7 +346,7 @@ class CcmsRepository(
                     encryptedFilePath = null,
                     storageYearMonth = yearMonth,
                     mimeType = "audio/mp4",
-                    audioSourceUsed = "VOICE_CALL",
+                    audioSourceUsed = recordingStopResult.audioSourceLabel,
                     capabilityState = RecordingCapabilityState.RECORDING_FAILED.name,
                     durationMs = 0L,
                     fileSizeBytes = 0L,

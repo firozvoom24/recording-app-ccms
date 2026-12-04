@@ -62,6 +62,7 @@ fun BackgroundAgentScreen(
     compatibility: DeviceCompatibilityReport,
     monitoringRunning: Boolean,
     latestSyncError: String?,
+    latestRecordingFailure: String? = null,
     diagnosticReport: String?,
     feedback: ActionFeedback,
     onDismissFeedback: () -> Unit,
@@ -80,6 +81,10 @@ fun BackgroundAgentScreen(
     var showOptionalSettingsDialog by remember { mutableStateOf(false) }
     var showCompatibilityDialog by remember { mutableStateOf(false) }
     val coreGranted = remember(compatibility) { hasCoreRecordingPermissions(compatibility) }
+    val needsVoiceCaptureSetup = remember(compatibility) {
+        !compatibility.hasCaptureAudioOutput &&
+            (!compatibility.isBatteryOptimizationIgnored || !compatibility.isAccessibilityHelperEnabled)
+    }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -153,6 +158,45 @@ fun BackgroundAgentScreen(
                         if (metrics.pendingUploads == 0) "All synced" else "${metrics.pendingUploads} waiting",
                     )
                     KeyValueRow("Last Sync", formatUtcTimestamp(device?.lastSyncUtc), monospace = true)
+
+                    if (!latestRecordingFailure.isNullOrBlank() || (coreGranted && needsVoiceCaptureSetup)) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = StatusWarningAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, StatusWarningAmber.copy(alpha = 0.6f)),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val warningText = when {
+                                    !latestRecordingFailure.isNullOrBlank() ->
+                                        "Last call audio issue: $latestRecordingFailure"
+                                    !compatibility.isAccessibilityHelperEnabled && !compatibility.isBatteryOptimizationIgnored ->
+                                        "Android ${compatibility.androidVersion} may mute background call voice unless Call Audio Helper & Unrestricted Battery are enabled."
+                                    !compatibility.isAccessibilityHelperEnabled ->
+                                        "Android ${compatibility.androidVersion} may mute background mic voice when minimized unless Call Audio Helper is enabled."
+                                    else ->
+                                        "Battery Saver is still restricting background calls. Set Battery to No Restrictions so calls stay recorded."
+                                }
+                                Text(
+                                    text = warningText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                OutlinedButton(
+                                    onClick = { showOptionalSettingsDialog = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("fix_voice_capture_button"),
+                                ) {
+                                    Text("Fix Voice Capture Settings")
+                                }
+                            }
+                        }
+                    }
 
                     if (metrics.pendingUploads > 0 || !latestSyncError.isNullOrBlank()) {
                         Surface(

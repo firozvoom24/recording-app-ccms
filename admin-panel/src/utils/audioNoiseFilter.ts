@@ -231,6 +231,37 @@ export function attachCallAudioProcessor(
   };
 }
 
+export async function detectSilentAudioTrack(
+  audioBlobUrl: string
+): Promise<{ isSilent: boolean; peak: number }> {
+  const res = await fetch(audioBlobUrl);
+  const arr = await res.arrayBuffer();
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return { isSilent: false, peak: 1 };
+
+  const decodeCtx = new AudioCtx();
+  try {
+    const decoded = await decodeCtx.decodeAudioData(arr.slice(0));
+    let peak = 0;
+    for (let c = 0; c < decoded.numberOfChannels; c++) {
+      const data = decoded.getChannelData(c);
+      // Sample every 4th frame for speed across multi-minute recordings
+      for (let i = 0; i < data.length; i += 4) {
+        const abs = Math.abs(data[i]);
+        if (abs > peak) peak = abs;
+        if (peak >= 0.001) {
+          return { isSilent: false, peak };
+        }
+      }
+    }
+    return { isSilent: peak < 0.0002, peak };
+  } finally {
+    await decodeCtx.close().catch(() => {});
+  }
+}
+
 export async function renderCleanedWavBlob(
   audioBlobUrl: string,
   opts: { noiseReduction: boolean; voiceBoost: boolean; preset: VoiceBoostPreset }

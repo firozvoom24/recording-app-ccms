@@ -165,14 +165,14 @@ fun OptionalAudioBatteryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Audio & Battery Settings") },
+        title = { Text("Voice & Battery Settings") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "These settings are optional. Use them only if background calls stop or remote voice is too quiet.",
+                    text = "If recordings have no voice or stop after 10 minutes: (1) Enable Call Audio Helper so Android allows background call mic capture, (2) Set Battery to No Restrictions, and (3) Turn off your Phone app's built-in Call Recording.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

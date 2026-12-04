@@ -16,6 +16,7 @@ import {
 import { apiClient, ApiError } from '../api/client';
 import {
   attachCallAudioProcessor,
+  detectSilentAudioTrack,
   renderCleanedWavBlob,
   type CallAudioProcessor,
   type VoiceBoostPreset,
@@ -31,6 +32,20 @@ import type {
 interface Props {
   isAdmin: boolean;
   isManagerOnly: boolean;
+}
+
+function getFailureRemediationHint(reason: string | null): string | null {
+  if (!reason) return null;
+  const lower = reason.toLowerCase();
+  if (
+    lower.includes('silenced') ||
+    lower.includes('peak amplitude 0') ||
+    lower.includes('concurrent capture') ||
+    lower.includes('background mic')
+  ) {
+    return 'Fix on phone: Open CCMS Agent -> Settings -> Enable Call Audio Helper & Battery No Restrictions, and turn off built-in Phone Call Recording / Hey Google.';
+  }
+  return null;
 }
 
 function formatDuration(ms: number): string {
@@ -90,6 +105,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioLoading, setAudioLoading] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [audioSilenceWarning, setAudioSilenceWarning] = useState(false);
   const [noiseReductionEnabled, setNoiseReductionEnabled] = useState(true);
   const [voiceBoostEnabled, setVoiceBoostEnabled] = useState(true);
   const [boostPreset, setBoostPreset] = useState<VoiceBoostPreset>('normal');
@@ -155,6 +171,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
       previousUrlRef.current = null;
     }
     setAudioUrl(null);
+    setAudioSilenceWarning(false);
   }, [closeWebAudio]);
 
   useEffect(() => {
@@ -244,12 +261,20 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
     cleanupAudioUrl();
     setActiveRec(rec);
     setAudioError(null);
+    setAudioSilenceWarning(false);
     setAudioLoading(true);
     try {
       const blob = await apiClient.fetchRecordingAudioBlob(rec.recording_uuid);
       const url = URL.createObjectURL(blob);
       previousUrlRef.current = url;
       setAudioUrl(url);
+      void detectSilentAudioTrack(url)
+        .then((res) => {
+          if (res.isSilent) {
+            setAudioSilenceWarning(true);
+          }
+        })
+        .catch(() => {});
     } catch (err) {
       setAudioError(err instanceof ApiError ? err.message : 'Failed to stream recording');
     } finally {
@@ -650,6 +675,11 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
 
           {audioLoading && <div className="muted">Streaming encrypted audio payload from backend...</div>}
           {audioError && <div className="alert alert-error">{audioError}</div>}
+          {audioSilenceWarning && (
+            <div className="alert" style={{ borderColor: 'var(--warning)', background: 'rgba(245, 158, 11, 0.12)' }}>
+              <strong>Digital silence detected (no voice in file):</strong> The phone captured 0 audio from the call. On that phone, open <strong>CCMS Agent → Settings</strong>, turn on <strong>Call Audio Helper</strong> &amp; <strong>Battery No Restrictions</strong>, and turn off any built-in Phone app Call Recording.
+            </div>
+          )}
           {audioUrl && (
             <audio
               key={audioUrl}
@@ -773,10 +803,19 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                         )}
                       </div>
                       {rec.failure_reason && (
-                        <div className="muted" style={{ maxWidth: 220, marginTop: 4 }}>
+                        <div className="muted" style={{ maxWidth: 260, marginTop: 4 }}>
                           {rec.failure_reason}
                         </div>
                       )}
+                      {(() => {
+                        const hint = getFailureRemediationHint(rec.failure_reason);
+                        if (!hint) return null;
+                        return (
+                          <div style={{ maxWidth: 260, marginTop: 4, fontSize: 11, color: 'var(--warning)' }}>
+                            {hint}
+                          </div>
+                        );
+                      })()}
                       {rec.status === 'UPLOADING' && !rec.has_audio_blob && (
                         <div className="muted" style={{ maxWidth: 220, marginTop: 4 }}>
                           Audio upload incomplete — tap Sync in the phone app or place a new call.
@@ -785,29 +824,35 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: 8 }}>
-                        <button
-                          className="btn btn-primary btn-sm"
-                          disabled={
-                            !rec.has_audio_blob ||
-                            (rec.status !== 'VERIFIED' &&
-                              rec.status !== 'COMPLETED' &&
-                              rec.status !== 'UPLOADED')
-                          }
-                          title={
+                        {(() => {
+                          const canPlay =
                             rec.has_audio_blob &&
                             (rec.status === 'VERIFIED' ||
                               rec.status === 'COMPLETED' ||
-                              rec.status === 'UPLOADED')
-                              ? 'Stream & listen to recording'
-                              : rec.status === 'UPLOADING' || rec.status === 'UPLOAD_PENDING'
-                                ? 'Waiting for audio upload to complete'
-                                : 'No audio blob uploaded'
-                          }
-                          onClick={() => void handlePlay(rec)}
-                        >
-                          <Play size={13} />
-                          Listen
-                        </button>
+                              rec.status === 'UPLOADED');
+                          const isNoAudioTerminal =
+                            !rec.has_audio_blob &&
+                            (rec.status === 'FAILED' ||
+                              rec.status === 'NOT_AVAILABLE' ||
+                              rec.status === 'INTERRUPTED');
+                          return (
+                            <button
+                              className={`btn btn-sm ${canPlay ? 'btn-primary' : ''}`}
+                              disabled={!canPlay}
+                              title={
+                                canPlay
+                                  ? 'Stream & listen to recording'
+                                  : rec.status === 'UPLOADING' || rec.status === 'UPLOAD_PENDING'
+                                    ? 'Waiting for audio upload to complete'
+                                    : 'No audio was captured for this call'
+                              }
+                              onClick={() => void handlePlay(rec)}
+                            >
+                              <Play size={13} />
+                              {isNoAudioTerminal ? 'No Audio' : 'Listen'}
+                            </button>
+                          );
+                        })()}
                         {isAdmin && (
                           <button
                             className="btn btn-danger btn-sm"

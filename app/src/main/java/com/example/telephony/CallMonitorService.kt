@@ -41,6 +41,7 @@ class CallMonitorService : Service() {
 
         val callActive = intent?.getBooleanExtra(EXTRA_CALL_ACTIVE, false) == true
         val notification = buildDisclosureNotification(callActive)
+        var micFgsActive = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val hasMicPermission = ContextCompat.checkSelfPermission(
                 this,
@@ -56,7 +57,11 @@ class CallMonitorService : Service() {
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, primaryType)
+                micFgsActive = hasMicPermission &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                        primaryType == ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } catch (_: Exception) {
+                micFgsActive = false
                 try {
                     startForeground(
                         NOTIFICATION_ID,
@@ -64,14 +69,20 @@ class CallMonitorService : Service() {
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                     )
                 } catch (_: Exception) {
+                    _hasMicrophoneForegroundType.value = false
                     stopSelf()
                     return START_NOT_STICKY
                 }
             }
         } else {
             startForeground(NOTIFICATION_ID, notification)
+            micFgsActive = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
         }
 
+        _hasMicrophoneForegroundType.value = micFgsActive
         registerTelephonyObserver()
         _isRunning.value = true
         return START_STICKY
@@ -136,6 +147,7 @@ class CallMonitorService : Service() {
                 legacyListener = null
             }
         }
+        _hasMicrophoneForegroundType.value = false
         _isRunning.value = false
     }
 
@@ -185,5 +197,8 @@ class CallMonitorService : Service() {
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _hasMicrophoneForegroundType = MutableStateFlow(false)
+        val hasMicrophoneForegroundType: StateFlow<Boolean> = _hasMicrophoneForegroundType.asStateFlow()
     }
 }

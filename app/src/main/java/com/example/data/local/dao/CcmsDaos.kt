@@ -93,6 +93,9 @@ interface RecordingDao {
     @Query("SELECT * FROM recordings ORDER BY created_at_utc DESC")
     fun observeAllRecordings(): Flow<List<RecordingEntity>>
 
+    @Query("SELECT * FROM recordings ORDER BY created_at_utc DESC LIMIT 1")
+    fun observeLatestRecording(): Flow<RecordingEntity?>
+
     @Query("SELECT * FROM recordings WHERE recording_uuid = :recordingUuid LIMIT 1")
     suspend fun getRecordingByUuid(recordingUuid: String): RecordingEntity?
 
