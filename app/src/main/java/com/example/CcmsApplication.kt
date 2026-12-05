@@ -66,6 +66,9 @@ class CcmsApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (com.example.telephony.CcmsCallAccessibilityService.isHelperProcess(this)) {
+            return
+        }
         container = AppContainer(this)
         createNotificationChannels()
         appScope.launch {

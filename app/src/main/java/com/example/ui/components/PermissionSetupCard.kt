@@ -161,18 +161,19 @@ fun OptionalAudioBatteryDialog(
     val context = LocalContext.current
     val coreGranted = hasCoreRecordingPermissions(compatibility)
     val batteryReady = compatibility.isBatteryOptimizationIgnored
+    val overlayReady = compatibility.isOverlayPermissionGranted
     val helperReady = compatibility.hasCaptureAudioOutput || compatibility.isAccessibilityHelperEnabled
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Voice & Battery Settings") },
+        title = { Text("Voice & Background Settings") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "If recordings have no voice or stop after 10 minutes: (1) Enable Call Audio Helper so Android allows background call mic capture, (2) Set Battery to No Restrictions, and (3) Turn off your Phone app's built-in Call Recording.",
+                    text = "To prevent Android/MIUI from stopping recording when minimized: allow Display Over Apps (stays ON permanently), set Battery to No Restrictions, and on Xiaomi turn ON Autostart + Lock app in Recents.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -187,6 +188,35 @@ fun OptionalAudioBatteryDialog(
                     ) {
                         Text("Allow Phone & Mic Permissions")
                     }
+                }
+
+                if (!overlayReady) {
+                    Button(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    CcmsCallAccessibilityService.openOverlaySettingsIntent(context),
+                                )
+                            }.onFailure {
+                                context.startActivity(
+                                    CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("grant_overlay_exemption_button"),
+                    ) {
+                        Text("Allow Display Over Apps (Keep Mic Alive)")
+                    }
+                } else {
+                    Text(
+                        text = "Display Over Apps: Granted (Background Mic Exempt)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = StatusVerifiedEmerald,
+                    )
                 }
 
                 if (!batteryReady) {
@@ -213,7 +243,7 @@ fun OptionalAudioBatteryDialog(
                     }
                 } else {
                     Text(
-                        text = "Battery protection: Unrestricted",
+                        text = "Battery optimization: Unrestricted",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = StatusVerifiedEmerald,
@@ -228,7 +258,7 @@ fun OptionalAudioBatteryDialog(
                             .height(48.dp)
                             .testTag("xiaomi_autostart_button"),
                     ) {
-                        Text("Xiaomi: Background Autostart")
+                        Text("Xiaomi: Turn ON Autostart")
                     }
                     OutlinedButton(
                         onClick = { CcmsCallAccessibilityService.openXiaomiBatteryNoRestrictions(context) },
@@ -237,8 +267,13 @@ fun OptionalAudioBatteryDialog(
                             .height(48.dp)
                             .testTag("xiaomi_battery_no_restrictions_button"),
                     ) {
-                        Text("Xiaomi: Battery No Restrictions")
+                        Text("Xiaomi: Select 'No restrictions'")
                     }
+                    Text(
+                        text = "Tip for Xiaomi/Redmi: Open Recent Apps, long-press CCMS Agent, and tap Lock so minimizing never closes Call Audio Helper.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 if (!helperReady) {
@@ -272,6 +307,13 @@ fun OptionalAudioBatteryDialog(
                         Spacer(modifier = Modifier.size(8.dp))
                         Text("App Info (Restricted Settings)")
                     }
+                } else {
+                    Text(
+                        text = "CCMS Call Audio Helper: Active",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = StatusVerifiedEmerald,
+                    )
                 }
 
                 OutlinedButton(

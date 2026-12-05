@@ -81,9 +81,10 @@ fun BackgroundAgentScreen(
     var showOptionalSettingsDialog by remember { mutableStateOf(false) }
     var showCompatibilityDialog by remember { mutableStateOf(false) }
     val coreGranted = remember(compatibility) { hasCoreRecordingPermissions(compatibility) }
+    val hasBgMicExemption = compatibility.isAccessibilityHelperEnabled || compatibility.isOverlayPermissionGranted
     val needsVoiceCaptureSetup = remember(compatibility) {
         !compatibility.hasCaptureAudioOutput &&
-            (!compatibility.isBatteryOptimizationIgnored || !compatibility.isAccessibilityHelperEnabled)
+            (!compatibility.isBatteryOptimizationIgnored || !hasBgMicExemption)
     }
 
     Box(
@@ -174,10 +175,10 @@ fun BackgroundAgentScreen(
                                 val warningText = when {
                                     !latestRecordingFailure.isNullOrBlank() ->
                                         "Last call audio issue: $latestRecordingFailure"
-                                    !compatibility.isAccessibilityHelperEnabled && !compatibility.isBatteryOptimizationIgnored ->
-                                        "Android ${compatibility.androidVersion} may mute background call voice unless Call Audio Helper & Unrestricted Battery are enabled."
-                                    !compatibility.isAccessibilityHelperEnabled ->
-                                        "Android ${compatibility.androidVersion} may mute background mic voice when minimized unless Call Audio Helper is enabled."
+                                    !hasBgMicExemption && !compatibility.isBatteryOptimizationIgnored ->
+                                        "Android ${compatibility.androidVersion} needs Display Over Apps (or Call Audio Helper) & Unrestricted Battery so background calls keep real voice when minimized."
+                                    !hasBgMicExemption ->
+                                        "Allow Display Over Apps (stays ON permanently) or Call Audio Helper so Android ${compatibility.androidVersion} records voice when minimized."
                                     else ->
                                         "Battery Saver is still restricting background calls. Set Battery to No Restrictions so calls stay recorded."
                                 }

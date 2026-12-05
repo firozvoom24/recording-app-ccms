@@ -47,24 +47,39 @@ class CcmsCallAccessibilityService : AccessibilityService() {
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+        fun isHelperProcess(context: Context): Boolean {
+            val processName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                android.app.Application.getProcessName()
+            } else {
+                val pid = android.os.Process.myPid()
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                am?.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName
+            }
+            return processName?.endsWith(":helper") == true
+        }
+
         fun isEnabled(context: Context): Boolean {
-            if (_isConnected.value) return true
-            return try {
+            val enabledInSettings = try {
                 val expected = ComponentName(context, CcmsCallAccessibilityService::class.java)
                 val enabled = Settings.Secure.getString(
                     context.contentResolver,
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                ) ?: return false
+                ) ?: ""
                 val splitter = TextUtils.SimpleStringSplitter(':')
                 splitter.setString(enabled)
+                var found = false
                 while (splitter.hasNext()) {
                     val component = ComponentName.unflattenFromString(splitter.next())
-                    if (component == expected) return true
+                    if (component == expected) {
+                        found = true
+                        break
+                    }
                 }
-                false
+                found
             } catch (_: Exception) {
                 false
             }
+            return enabledInSettings || _isConnected.value
         }
 
         fun openAccessibilitySettingsIntent(context: Context? = null): Intent {
@@ -73,6 +88,15 @@ class CcmsCallAccessibilityService : AccessibilityService() {
                     val component = ComponentName(context, CcmsCallAccessibilityService::class.java).flattenToString()
                     putExtra(":settings:fragment_args_key", component)
                 }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+
+        fun openOverlaySettingsIntent(context: Context): Intent {
+            return Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }

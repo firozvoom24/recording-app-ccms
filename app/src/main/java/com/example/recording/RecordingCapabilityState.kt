@@ -33,6 +33,7 @@ data class DeviceCompatibilityReport(
     val isDefaultDialer: Boolean,
     val hasCaptureAudioOutput: Boolean,
     val isAccessibilityHelperEnabled: Boolean = false,
+    val isOverlayPermissionGranted: Boolean = false,
     val isBatteryOptimizationIgnored: Boolean = false,
     val isXiaomiHyperOs: Boolean = false,
     val isAutoRevokeExempt: Boolean = true,
@@ -53,6 +54,7 @@ data class DeviceCompatibilityReport(
         appendLine("- Default Dialer Role Held: $isDefaultDialer")
         appendLine("- Privileged CAPTURE_AUDIO_OUTPUT: $hasCaptureAudioOutput")
         appendLine("- Accessibility Call Audio Helper: $isAccessibilityHelperEnabled")
+        appendLine("- Display Over Other Apps (Overlay FGS Exemption): $isOverlayPermissionGranted")
         appendLine("- Battery Optimization Unrestricted: $isBatteryOptimizationIgnored")
         appendLine("- Auto-Revoke / Pause Unused Exempt: $isAutoRevokeExempt")
         appendLine("- Xiaomi / HyperOS Device: $isXiaomiHyperOs")

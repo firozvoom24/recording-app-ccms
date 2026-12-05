@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
 import com.example.emm.CcmsDeviceAdminReceiver
@@ -31,6 +32,7 @@ class DeviceCompatibilityInspector(
 
         val isDefaultDialer = checkIsDefaultDialer()
         val isAccessibilityEnabled = CcmsCallAccessibilityService.isEnabled(context)
+        val isOverlayGranted = checkOverlayGranted()
         val isBatteryIgnored = checkBatteryOptimizationIgnored()
         val isXiaomi = checkIsXiaomiHyperOs()
         val isAutoRevokeExempt = checkIsAutoRevokeWhitelisted()
@@ -85,6 +87,7 @@ class DeviceCompatibilityInspector(
             recordAudioGranted = recordAudioGranted,
             captureAudioGranted = captureAudioGranted,
             isAccessibilityEnabled = isAccessibilityEnabled,
+            isOverlayGranted = isOverlayGranted,
             hasVerifiedTwoWayTest = hasVerifiedTwoWayTest,
         )
 
@@ -102,6 +105,7 @@ class DeviceCompatibilityInspector(
             isDefaultDialer = isDefaultDialer,
             hasCaptureAudioOutput = captureAudioGranted,
             isAccessibilityHelperEnabled = isAccessibilityEnabled,
+            isOverlayPermissionGranted = isOverlayGranted,
             isBatteryOptimizationIgnored = isBatteryIgnored,
             isXiaomiHyperOs = isXiaomi,
             isAutoRevokeExempt = isAutoRevokeExempt,
@@ -119,6 +123,7 @@ class DeviceCompatibilityInspector(
         recordAudioGranted: Boolean,
         captureAudioGranted: Boolean,
         isAccessibilityEnabled: Boolean,
+        isOverlayGranted: Boolean,
         hasVerifiedTwoWayTest: Boolean,
     ): Triple<RecordingCapabilityState, String, String?> {
         if (!hasTelephony) {
@@ -136,17 +141,21 @@ class DeviceCompatibilityInspector(
             )
         }
         if (!captureAudioGranted) {
-            return if (isAccessibilityEnabled) {
-                Triple(
+            return when {
+                isAccessibilityEnabled -> Triple(
                     RecordingCapabilityState.ACCESSIBILITY_ASSISTED,
-                    "CCMS Call Audio Accessibility Helper is active on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}). Using third-party audio capture (VOICE_RECOGNITION / VOICE_COMMUNICATION / MIC); remote caller volume depends on device OEM mixer.",
+                    "CCMS Call Audio Accessibility Helper is active on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}). Using multi-source call capture with live silence failover.",
                     null,
                 )
-            } else {
-                Triple(
+                isOverlayGranted -> Triple(
                     RecordingCapabilityState.MIC_FALLBACK,
-                    "System CAPTURE_AUDIO_OUTPUT is unavailable and Accessibility Call Audio Helper is off. Attempting microphone fallback; enable CCMS Call Audio Helper in Accessibility Settings for better Android 12–15 third-party capture.",
-                    "Enable CCMS Call Audio Helper in Android Accessibility Settings.",
+                    "Display Over Other Apps is active on Android ${Build.VERSION.SDK_INT}; background microphone foreground service is exempted even without Accessibility Helper.",
+                    null,
+                )
+                else -> Triple(
+                    RecordingCapabilityState.MIC_FALLBACK,
+                    "Enable Display Over Other Apps (or CCMS Call Audio Helper) in Settings so Android ${Build.VERSION.RELEASE} allows background call audio when minimized.",
+                    "Allow Display Over Other Apps or Call Audio Helper in Settings.",
                 )
             }
         }
@@ -190,6 +199,11 @@ class DeviceCompatibilityInspector(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun checkOverlayGranted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
     }
 
     private fun checkIsAutoRevokeWhitelisted(): Boolean {

@@ -511,15 +511,16 @@ class CallRecordingEngine(
         explicitConcurrentSilencing: Boolean,
     ): String {
         val fgsMicActive = CallMonitorService.hasMicrophoneForegroundType.value
+        val hasBgMicExemption = report.isAccessibilityHelperEnabled || report.isOverlayPermissionGranted
         return when {
-            !report.isAccessibilityHelperEnabled && !fgsMicActive ->
-                "Android blocked background mic capture on $audioSourceLabel (peak amplitude 0, Battery/FGS restricted). Open CCMS Agent -> Settings -> enable Call Audio Helper & Unrestricted Battery."
-            !report.isAccessibilityHelperEnabled ->
-                "Android silenced $audioSourceLabel during the call (peak amplitude 0). Open CCMS Agent -> Settings -> enable Call Audio Helper & Battery No Restrictions."
+            !hasBgMicExemption && !fgsMicActive ->
+                "Android blocked background mic capture on $audioSourceLabel (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps (or Call Audio Helper) & Battery No Restrictions."
+            !hasBgMicExemption ->
+                "Android silenced $audioSourceLabel during the call (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps / Call Audio Helper & Battery No Restrictions."
             explicitConcurrentSilencing ->
                 "Android silenced audio source $audioSourceLabel during the call (peak amplitude 0). Turn off Phone app's built-in Call Recording or Google Voice Match if active."
             else ->
-                "Audio source $audioSourceLabel captured zero voice (peak amplitude 0). Enable Battery No Restrictions & check if another app or dialer is locking the microphone."
+                "Audio source $audioSourceLabel captured zero voice (peak amplitude 0). Enable Display Over Apps, Battery No Restrictions, and turn off any other call recorder."
         }
     }
 

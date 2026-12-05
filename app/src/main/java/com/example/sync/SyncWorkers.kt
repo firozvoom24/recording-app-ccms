@@ -58,7 +58,23 @@ class HeartbeatWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        val repo = (applicationContext as CcmsApplication).container.repository
+        val container = (applicationContext as CcmsApplication).container
+        val repo = container.repository
+        val device = container.database.deviceDao().getDevice()
+        if (device?.isEnrolled == true &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                applicationContext,
+                android.Manifest.permission.READ_PHONE_STATE,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !com.example.telephony.CallMonitorService.isRunning.value
+        ) {
+            runCatching {
+                com.example.telephony.PhoneStateReceiver.startMonitoringServiceIfPermitted(
+                    applicationContext,
+                    callActive = false,
+                )
+            }
+        }
         val hb = repo.sendHeartbeat()
         repo.refreshRemoteConfig()
         return if (hb.isSuccess) Result.success() else Result.retry()

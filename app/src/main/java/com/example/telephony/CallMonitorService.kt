@@ -1,6 +1,7 @@
 package com.example.telephony
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
@@ -10,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -29,16 +31,20 @@ class CallMonitorService : Service() {
     private var telephonyCallback: Any? = null
     @Suppress("DEPRECATION")
     private var legacyListener: PhoneStateListener? = null
+    @Volatile
+    private var stoppedByUser = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            stoppedByUser = true
             stopMonitoring()
             stopSelf()
             return START_NOT_STICKY
         }
 
+        stoppedByUser = false
         val callActive = intent?.getBooleanExtra(EXTRA_CALL_ACTIVE, false) == true
         val notification = buildDisclosureNotification(callActive)
         var micFgsActive = false
@@ -47,7 +53,11 @@ class CallMonitorService : Service() {
                 this,
                 Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
+            // IMPORTANT: Only hold FOREGROUND_SERVICE_TYPE_MICROPHONE during an active call.
+            // Holding MICROPHONE 24/7 while idle causes Android 12-15 / MIUI to kill the app on minimize,
+            // which in turn kills CCMS Call Audio Helper.
             val primaryType = if (
+                callActive &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 hasMicPermission
             ) {
@@ -57,7 +67,7 @@ class CallMonitorService : Service() {
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, primaryType)
-                micFgsActive = hasMicPermission &&
+                micFgsActive = callActive && hasMicPermission &&
                     (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
                         primaryType == ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } catch (_: Exception) {
@@ -86,6 +96,34 @@ class CallMonitorService : Service() {
         registerTelephonyObserver()
         _isRunning.value = true
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (stoppedByUser) return
+        val hasPhoneState = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_PHONE_STATE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPhoneState) return
+
+        runCatching {
+            val restartIntent = Intent(applicationContext, CallMonitorService::class.java).apply {
+                putExtra(EXTRA_CALL_ACTIVE, false)
+            }
+            val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(applicationContext, 4103, restartIntent, flags)
+            } else {
+                PendingIntent.getService(applicationContext, 4103, restartIntent, flags)
+            }
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            am?.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 1_200L,
+                pi,
+            )
+        }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
