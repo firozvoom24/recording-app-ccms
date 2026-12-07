@@ -36,12 +36,18 @@ sealed interface RecordingStartResult {
 data class ActiveRecordingSession(
     val recordingUuid: String,
     val callUuid: String,
-    val tempPlaintextFile: File,
-    val audioSourceLabel: String,
-    val capabilityStateName: String,
+    @Volatile var tempPlaintextFile: File,
+    @Volatile var audioSourceLabel: String,
+    @Volatile var capabilityStateName: String,
     val startedAtUtc: Long,
+    @Volatile var sourceStartedAtUtc: Long = startedAtUtc,
+    @Volatile var currentCandidateIndex: Int = 0,
+    val candidates: List<CallRecordingEngine.SourceCandidate> = emptyList(),
+    val triedCandidateIndices: MutableSet<Int> = mutableSetOf(),
+    val fgsMicActiveAtStart: Boolean = false,
     val peakAmplitude: AtomicInteger = AtomicInteger(0),
     val silencedBySystem: AtomicBoolean = AtomicBoolean(false),
+    @Volatile var currentlySilenced: AtomicBoolean = AtomicBoolean(false),
 )
 
 sealed interface RecordingStopResult {
@@ -100,7 +106,7 @@ class CallRecordingEngine(
         staleSession?.tempPlaintextFile?.delete()
     }
 
-    private data class SourceCandidate(
+    data class SourceCandidate(
         val audioSource: Int,
         val label: String,
         val capabilityState: RecordingCapabilityState,
@@ -138,12 +144,13 @@ class CallRecordingEngine(
         val candidates = buildCandidates(report)
         val recordingUuid = UUID.randomUUID().toString()
         val stagingDir = File(context.cacheDir, "rec_staging").apply { mkdirs() }
+        val fgsMicActiveAtStart = CallMonitorService.hasMicrophoneForegroundType.value
 
         var lastError = "No compatible audio source succeeded."
-        var fallbackCandidate: SourceCandidate? = null
         var anySilencedByOs = false
+        val triedIndices = mutableSetOf<Int>()
 
-        for (candidate in candidates) {
+        for ((index, candidate) in candidates.withIndex()) {
             if (shouldAbort()) {
                 return RecordingStartResult.Blocked(
                     capabilityState = candidate.capabilityState,
@@ -152,9 +159,10 @@ class CallRecordingEngine(
                 )
             }
 
+            triedIndices.add(index)
             val probe = startCandidateWithRates(
                 candidate = candidate,
-                recordingUuid = recordingUuid,
+                fileStem = "${recordingUuid}_s$index",
                 stagingDir = stagingDir,
             )
             if (probe.recorder == null || probe.tempFile == null) {
@@ -164,44 +172,27 @@ class CallRecordingEngine(
 
             val recorder = probe.recorder
             val tempFile = probe.tempFile
-            val silencedFlag = AtomicBoolean(false)
-            val callback = registerAudioCallback(candidate.audioSource, silencedFlag)
+            val currentlySilenced = AtomicBoolean(false)
+            val everSilenced = AtomicBoolean(false)
+            val callback = registerAudioCallback(candidate.audioSource, currentlySilenced, everSilenced)
 
             // Prime peak amplitude meter
             runCatching { recorder.maxAmplitude }
 
             var peakAmp = 0
-            // Sample over ~750ms in short slices so we detect OS silencing quickly
-            // while aborting immediately if the call disconnects.
-            for (step in 0 until 3) {
+            // Brief startup check (~440ms) to catch immediate OS silencing while locking in quickly
+            // so mid-call failover can switch seamlessly if audio changes after call connects.
+            for (step in 0 until 2) {
                 if (shouldAbort()) break
                 try {
-                    Thread.sleep(250L)
+                    Thread.sleep(220L)
                 } catch (_: InterruptedException) {
                     break
                 }
                 val amp = runCatching { recorder.maxAmplitude }.getOrDefault(0)
                 if (amp > peakAmp) peakAmp = amp
-                if (silencedFlag.get()) break
+                if (currentlySilenced.get() && peakAmp == 0) break
                 if (peakAmp > 0) break
-            }
-
-            val isSilenced = silencedFlag.get()
-            if (isSilenced) {
-                anySilencedByOs = true
-            }
-
-            if (!isSilenced && peakAmp > 0) {
-                return lockInSession(
-                    recordingUuid = recordingUuid,
-                    callUuid = callUuid,
-                    candidate = candidate,
-                    tempFile = tempFile,
-                    recorder = recorder,
-                    initialPeak = peakAmp,
-                    silencedFlag = silencedFlag,
-                    callback = callback,
-                )
             }
 
             if (shouldAbort()) {
@@ -214,60 +205,39 @@ class CallRecordingEngine(
                 )
             }
 
-            // Record first unsilenced candidate (e.g., quiet room or outgoing ringback before voice connects)
-            if (!isSilenced && fallbackCandidate == null) {
-                fallbackCandidate = candidate
+            val isCurrentlySilenced = currentlySilenced.get() ||
+                isSourceActivelySilenced(candidate.audioSource)
+            if (isCurrentlySilenced) {
+                anySilencedByOs = true
+                currentlySilenced.set(true)
+                everSilenced.set(true)
             }
 
-            lastError = if (isSilenced) {
-                "${candidate.label}: silenced by Android audio policy"
-            } else {
-                "${candidate.label}: zero amplitude during initial probe"
-            }
-
-            // Keep this recorder open ONLY if it wasn't explicitly silenced and no other candidates remain
-            val hasMoreCandidates = candidate != candidates.last()
-            if (!hasMoreCandidates && !isSilenced) {
+            if (peakAmp > 0 || !isCurrentlySilenced || index == candidates.lastIndex) {
+                if (peakAmp > 0) {
+                    everSilenced.set(false)
+                }
                 return lockInSession(
                     recordingUuid = recordingUuid,
                     callUuid = callUuid,
                     candidate = candidate,
+                    candidateIndex = index,
+                    candidates = candidates,
+                    triedIndices = triedIndices,
+                    fgsMicActiveAtStart = fgsMicActiveAtStart,
                     tempFile = tempFile,
                     recorder = recorder,
                     initialPeak = peakAmp,
-                    silencedFlag = silencedFlag,
+                    currentlySilenced = currentlySilenced,
+                    everSilenced = everSilenced,
                     callback = callback,
+                    stagingDir = stagingDir,
                 )
             }
 
-            // Otherwise close this silenced/quiet probe and try the next audio source
+            lastError = "${candidate.label}: silenced by Android audio policy"
             unregisterAudioCallback(callback)
             releaseQuietly(recorder, tempFile)
-        }
-
-        // If every source had 0 amplitude during ringback, but at least one was NOT explicitly silenced
-        // by Android's AudioPolicy, start that best unsilenced source and monitor amplitude across the call.
-        if (fallbackCandidate != null && !shouldAbort()) {
-            val restarted = startCandidateWithRates(
-                candidate = fallbackCandidate,
-                recordingUuid = recordingUuid,
-                stagingDir = stagingDir,
-            )
-            if (restarted.recorder != null && restarted.tempFile != null) {
-                val silencedFlag = AtomicBoolean(false)
-                val callback = registerAudioCallback(fallbackCandidate.audioSource, silencedFlag)
-                runCatching { restarted.recorder.maxAmplitude }
-                return lockInSession(
-                    recordingUuid = recordingUuid,
-                    callUuid = callUuid,
-                    candidate = fallbackCandidate,
-                    tempFile = restarted.tempFile,
-                    recorder = restarted.recorder,
-                    initialPeak = 0,
-                    silencedFlag = silencedFlag,
-                    callback = callback,
-                )
-            }
         }
 
         val diagnosticReason = if (anySilencedByOs) {
@@ -275,6 +245,7 @@ class CallRecordingEngine(
                 audioSourceLabel = candidates.firstOrNull()?.label ?: "MIC",
                 report = report,
                 explicitConcurrentSilencing = true,
+                fgsMicActiveAtStart = fgsMicActiveAtStart,
             )
         } else {
             "All call recording audio sources failed ($lastError)"
@@ -305,13 +276,26 @@ class CallRecordingEngine(
             RecordingCapabilityState.MIC_FALLBACK
         }
 
-        val list = mutableListOf(
-            SourceCandidate(MediaRecorder.AudioSource.VOICE_CALL, "${prefix}_VOICE_CALL", capState),
-            SourceCandidate(MediaRecorder.AudioSource.VOICE_RECOGNITION, "${prefix}_VOICE_RECOGNITION", capState),
-            SourceCandidate(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "${prefix}_VOICE_COMM", capState),
-            SourceCandidate(MediaRecorder.AudioSource.MIC, "${prefix}_MIC", capState),
-            SourceCandidate(MediaRecorder.AudioSource.CAMCORDER, "${prefix}_CAMCORDER", capState),
-        )
+        // On MIC_FALLBACK (without Accessibility), try MIC before VOICE_RECOGNITION so
+        // Google Assistant / Voice Match is less likely to silence the initial stream;
+        // live mid-call silence failover still switches across all sources automatically.
+        val list = if (report.isAccessibilityHelperEnabled) {
+            mutableListOf(
+                SourceCandidate(MediaRecorder.AudioSource.VOICE_CALL, "${prefix}_VOICE_CALL", capState),
+                SourceCandidate(MediaRecorder.AudioSource.VOICE_RECOGNITION, "${prefix}_VOICE_RECOGNITION", capState),
+                SourceCandidate(MediaRecorder.AudioSource.MIC, "${prefix}_MIC", capState),
+                SourceCandidate(MediaRecorder.AudioSource.CAMCORDER, "${prefix}_CAMCORDER", capState),
+                SourceCandidate(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "${prefix}_VOICE_COMM", capState),
+            )
+        } else {
+            mutableListOf(
+                SourceCandidate(MediaRecorder.AudioSource.VOICE_CALL, "${prefix}_VOICE_CALL", capState),
+                SourceCandidate(MediaRecorder.AudioSource.MIC, "${prefix}_MIC", capState),
+                SourceCandidate(MediaRecorder.AudioSource.VOICE_RECOGNITION, "${prefix}_VOICE_RECOGNITION", capState),
+                SourceCandidate(MediaRecorder.AudioSource.CAMCORDER, "${prefix}_CAMCORDER", capState),
+                SourceCandidate(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "${prefix}_VOICE_COMM", capState),
+            )
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             list.add(
                 SourceCandidate(MediaRecorder.AudioSource.UNPROCESSED, "${prefix}_UNPROCESSED", capState),
@@ -329,7 +313,7 @@ class CallRecordingEngine(
 
     private fun startCandidateWithRates(
         candidate: SourceCandidate,
-        recordingUuid: String,
+        fileStem: String,
         stagingDir: File,
     ): StartProbeAttempt {
         val isLineSource = candidate.audioSource == MediaRecorder.AudioSource.VOICE_CALL
@@ -340,7 +324,7 @@ class CallRecordingEngine(
         }
         var lastError = "${candidate.label}: prepare failed"
         for (sampleRate in sampleRates) {
-            val tempFile = File(stagingDir, "$recordingUuid.m4a")
+            val tempFile = File(stagingDir, "$fileStem.m4a")
             var recorder: MediaRecorder? = null
             try {
                 val bitRate = when {
@@ -377,31 +361,76 @@ class CallRecordingEngine(
         recordingUuid: String,
         callUuid: String,
         candidate: SourceCandidate,
+        candidateIndex: Int,
+        candidates: List<SourceCandidate>,
+        triedIndices: Set<Int>,
+        fgsMicActiveAtStart: Boolean,
         tempFile: File,
         recorder: MediaRecorder,
         initialPeak: Int,
-        silencedFlag: AtomicBoolean,
+        currentlySilenced: AtomicBoolean,
+        everSilenced: AtomicBoolean,
         callback: Any?,
+        stagingDir: File,
     ): RecordingStartResult.Started {
+        val now = System.currentTimeMillis()
         val session = ActiveRecordingSession(
             recordingUuid = recordingUuid,
             callUuid = callUuid,
             tempPlaintextFile = tempFile,
             audioSourceLabel = candidate.label,
             capabilityStateName = candidate.capabilityState.name,
-            startedAtUtc = System.currentTimeMillis(),
+            startedAtUtc = now,
+            sourceStartedAtUtc = now,
+            currentCandidateIndex = candidateIndex,
+            candidates = candidates,
+            triedCandidateIndices = triedIndices.toMutableSet(),
+            fgsMicActiveAtStart = fgsMicActiveAtStart,
             peakAmplitude = AtomicInteger(initialPeak),
-            silencedBySystem = silencedFlag,
+            silencedBySystem = everSilenced,
+            currentlySilenced = currentlySilenced,
         )
         val job = monitorScope.launch {
             while (isActive) {
-                delay(1_200L)
-                val currentRecorder = synchronized(stateLock) {
-                    if (activeSession?.recordingUuid == recordingUuid) mediaRecorder else null
-                } ?: break
+                delay(550L)
+                val currentRecorder: MediaRecorder
+                val currentSource: Int
+                val sourceElapsedMs: Long
+                val hasUntriedCandidate: Boolean
+                synchronized(stateLock) {
+                    if (activeSession?.recordingUuid != recordingUuid || mediaRecorder == null) {
+                        return@launch
+                    }
+                    currentRecorder = mediaRecorder!!
+                    currentSource = session.candidates
+                        .getOrNull(session.currentCandidateIndex)
+                        ?.audioSource
+                        ?: MediaRecorder.AudioSource.MIC
+                    sourceElapsedMs = System.currentTimeMillis() - session.sourceStartedAtUtc
+                    hasUntriedCandidate = session.triedCandidateIndices.size < session.candidates.size
+                }
+
                 val amp = runCatching { currentRecorder.maxAmplitude }.getOrDefault(0)
                 if (amp > 0) {
                     session.peakAmplitude.updateAndGet { prev -> maxOf(prev, amp) }
+                    session.silencedBySystem.set(false)
+                    session.currentlySilenced.set(false)
+                    continue
+                }
+
+                // Only attempt mid-call failover while peakAmplitude is still 0 (pure silence so far)
+                if (session.peakAmplitude.get() == 0) {
+                    if (isSourceActivelySilenced(currentSource)) {
+                        session.currentlySilenced.set(true)
+                        session.silencedBySystem.set(true)
+                    }
+                    val shouldFailover = hasUntriedCandidate && (
+                        (session.currentlySilenced.get() && sourceElapsedMs >= 850L) ||
+                            sourceElapsedMs >= 2_500L
+                        )
+                    if (shouldFailover) {
+                        attemptMidCallFailover(session, stagingDir)
+                    }
                 }
             }
         }
@@ -412,6 +441,88 @@ class CallRecordingEngine(
             activeRecordingCallback = callback
         }
         return RecordingStartResult.Started(session)
+    }
+
+    private fun attemptMidCallFailover(
+        session: ActiveRecordingSession,
+        stagingDir: File,
+    ) {
+        val nextIndex: Int
+        val nextCandidate: SourceCandidate
+        val oldRecorder: MediaRecorder?
+        val oldFile: File
+        val oldCallback: Any?
+
+        synchronized(stateLock) {
+            if (activeSession?.recordingUuid != session.recordingUuid || session.peakAmplitude.get() > 0) {
+                return
+            }
+            val foundIndex = session.candidates.indices.firstOrNull { idx ->
+                idx !in session.triedCandidateIndices
+            } ?: return
+            nextIndex = foundIndex
+            nextCandidate = session.candidates[foundIndex]
+            session.triedCandidateIndices.add(foundIndex)
+
+            oldRecorder = mediaRecorder
+            oldFile = session.tempPlaintextFile
+            oldCallback = activeRecordingCallback
+            mediaRecorder = null
+            activeRecordingCallback = null
+        }
+
+        unregisterAudioCallback(oldCallback)
+        releaseQuietly(oldRecorder, oldFile)
+
+        val attempt = startCandidateWithRates(
+            candidate = nextCandidate,
+            fileStem = "${session.recordingUuid}_s$nextIndex",
+            stagingDir = stagingDir,
+        )
+        if (attempt.recorder == null || attempt.tempFile == null) {
+            // Leave mediaRecorder null only until we try another candidate on next loop or restore;
+            // immediately try any remaining candidate synchronously so recording isn't left empty.
+            val fallbackFound = synchronized(stateLock) {
+                if (activeSession?.recordingUuid != session.recordingUuid) return
+                session.candidates.indices.firstOrNull { it !in session.triedCandidateIndices }
+            }
+            if (fallbackFound != null) {
+                attemptMidCallFailover(session, stagingDir)
+            }
+            return
+        }
+
+        val newCurrentlySilenced = AtomicBoolean(false)
+        val newEverSilenced = AtomicBoolean(false)
+        val newCallback = registerAudioCallback(
+            expectedAudioSource = nextCandidate.audioSource,
+            currentlySilenced = newCurrentlySilenced,
+            everSilenced = newEverSilenced,
+        )
+        runCatching { attempt.recorder.maxAmplitude }
+
+        val installed = synchronized(stateLock) {
+            if (activeSession?.recordingUuid != session.recordingUuid) {
+                false
+            } else {
+                mediaRecorder = attempt.recorder
+                activeRecordingCallback = newCallback
+                session.tempPlaintextFile = attempt.tempFile
+                session.audioSourceLabel = nextCandidate.label
+                session.capabilityStateName = nextCandidate.capabilityState.name
+                session.currentCandidateIndex = nextIndex
+                session.sourceStartedAtUtc = System.currentTimeMillis()
+                session.currentlySilenced = newCurrentlySilenced
+                if (newEverSilenced.get()) {
+                    session.silencedBySystem.set(true)
+                }
+                true
+            }
+        }
+        if (!installed) {
+            unregisterAudioCallback(newCallback)
+            releaseQuietly(attempt.recorder, attempt.tempFile)
+        }
     }
 
     fun stopAndEncryptRecording(interrupted: Boolean = false): RecordingStopResult? {
@@ -434,12 +545,22 @@ class CallRecordingEngine(
         job?.cancel()
         unregisterAudioCallback(callback)
 
+        if (recorder == null) {
+            session.tempPlaintextFile.delete()
+            return RecordingStopResult.Failed(
+                recordingUuid = session.recordingUuid,
+                status = if (interrupted) RecordingStatus.INTERRUPTED else RecordingStatus.FAILED,
+                reason = "All recording sources failed mid-call on ${session.audioSourceLabel}.",
+                audioSourceLabel = session.audioSourceLabel,
+            )
+        }
+
         return try {
-            val lastAmp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+            val lastAmp = runCatching { recorder.maxAmplitude }.getOrDefault(0)
             val finalPeak = maxOf(session.peakAmplitude.get(), lastAmp)
 
-            recorder?.stop()
-            recorder?.release()
+            recorder.stop()
+            recorder.release()
 
             val file = session.tempPlaintextFile
             if (!file.exists() || file.length() <= 0L) {
@@ -463,7 +584,7 @@ class CallRecordingEngine(
                 )
             }
 
-            // Detect Android 10-15 digital silence (all 0x0000 PCM samples / peak amplitude 0)
+            // Detect Android 10-16 digital silence (all 0x0000 PCM samples / peak amplitude 0)
             if (actualDurationMs >= 2_500L && finalPeak == 0) {
                 file.delete()
                 val report = inspector.inspect()
@@ -473,7 +594,9 @@ class CallRecordingEngine(
                     reason = buildSilenceDiagnosticReason(
                         audioSourceLabel = session.audioSourceLabel,
                         report = report,
-                        explicitConcurrentSilencing = session.silencedBySystem.get(),
+                        explicitConcurrentSilencing = session.silencedBySystem.get() ||
+                            session.currentlySilenced.get(),
+                        fgsMicActiveAtStart = session.fgsMicActiveAtStart,
                     ),
                     audioSourceLabel = session.audioSourceLabel,
                 )
@@ -494,7 +617,7 @@ class CallRecordingEngine(
                 capabilityStateName = session.capabilityStateName,
             )
         } catch (ex: Exception) {
-            runCatching { recorder?.release() }
+            runCatching { recorder.release() }
             session.tempPlaintextFile.delete()
             RecordingStopResult.Failed(
                 recordingUuid = session.recordingUuid,
@@ -509,33 +632,50 @@ class CallRecordingEngine(
         audioSourceLabel: String,
         report: DeviceCompatibilityReport,
         explicitConcurrentSilencing: Boolean,
+        fgsMicActiveAtStart: Boolean,
     ): String {
-        val fgsMicActive = CallMonitorService.hasMicrophoneForegroundType.value
+        val fgsMicActive = fgsMicActiveAtStart || CallMonitorService.hasMicrophoneForegroundType.value
+        val micFgsError = CallMonitorService.lastMicFgsError.value
         val hasBgMicExemption = report.isAccessibilityHelperEnabled || report.isOverlayPermissionGranted
         return when {
+            !fgsMicActive && !micFgsError.isNullOrBlank() ->
+                "Android blocked background microphone service ($micFgsError). Open CCMS Agent -> Settings and enable Display Over Apps & Battery No Restrictions."
             !hasBgMicExemption && !fgsMicActive ->
-                "Android blocked background mic capture on $audioSourceLabel (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps (or Call Audio Helper) & Battery No Restrictions."
+                "Android blocked background mic capture on $audioSourceLabel (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps & Battery No Restrictions."
+            !fgsMicActive ->
+                "Background mic service did not elevate in time for $audioSourceLabel. Open CCMS Agent -> Settings -> confirm Display Over Apps & Battery No Restrictions."
             !hasBgMicExemption ->
-                "Android silenced $audioSourceLabel during the call (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps / Call Audio Helper & Battery No Restrictions."
+                "Android silenced $audioSourceLabel during the call (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps & Battery No Restrictions."
             explicitConcurrentSilencing ->
                 "Android silenced audio source $audioSourceLabel during the call (peak amplitude 0). Turn off Phone app's built-in Call Recording or Google Voice Match if active."
             else ->
-                "Audio source $audioSourceLabel captured zero voice (peak amplitude 0). Enable Display Over Apps, Battery No Restrictions, and turn off any other call recorder."
+                "Audio source $audioSourceLabel captured zero voice (peak amplitude 0). Check Display Over Apps, Battery No Restrictions, and built-in Call Recording."
         }
+    }
+
+    private fun isSourceActivelySilenced(expectedAudioSource: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val configs = runCatching { am.activeRecordingConfigurations }.getOrNull() ?: return false
+        val matching = configs.filter { it.clientAudioSource == expectedAudioSource }
+        return matching.isNotEmpty() && matching.any { it.isClientSilenced }
     }
 
     private fun registerAudioCallback(
         expectedAudioSource: Int,
-        silencedFlag: AtomicBoolean,
+        currentlySilenced: AtomicBoolean,
+        everSilenced: AtomicBoolean,
     ): Any? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
         val cb = object : AudioManager.AudioRecordingCallback() {
             override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
                 val matching = configs.filter { it.clientAudioSource == expectedAudioSource }
-                val target = matching.ifEmpty { configs }
-                if (target.any { it.isClientSilenced }) {
-                    silencedFlag.set(true)
+                if (matching.isEmpty()) return
+                val silencedNow = matching.any { it.isClientSilenced }
+                currentlySilenced.set(silencedNow)
+                if (silencedNow) {
+                    everSilenced.set(true)
                 }
             }
         }

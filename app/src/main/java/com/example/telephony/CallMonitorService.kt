@@ -70,8 +70,14 @@ class CallMonitorService : Service() {
                 micFgsActive = callActive && hasMicPermission &&
                     (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
                         primaryType == ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            } catch (_: Exception) {
+                if (!callActive || micFgsActive) {
+                    _lastMicFgsError.value = null
+                }
+            } catch (ex: Exception) {
                 micFgsActive = false
+                if (callActive) {
+                    _lastMicFgsError.value = "${ex.javaClass.simpleName}: ${ex.message ?: "blocked"}"
+                }
                 try {
                     startForeground(
                         NOTIFICATION_ID,
@@ -238,5 +244,8 @@ class CallMonitorService : Service() {
 
         private val _hasMicrophoneForegroundType = MutableStateFlow(false)
         val hasMicrophoneForegroundType: StateFlow<Boolean> = _hasMicrophoneForegroundType.asStateFlow()
+
+        private val _lastMicFgsError = MutableStateFlow<String?>(null)
+        val lastMicFgsError: StateFlow<String?> = _lastMicFgsError.asStateFlow()
     }
 }

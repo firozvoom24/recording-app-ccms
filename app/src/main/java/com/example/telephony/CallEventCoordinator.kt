@@ -239,17 +239,24 @@ class CallEventCoordinator(
         }
 
         // Promote foreground service to callActive=true (MICROPHONE type) BEFORE opening MediaRecorder
-        runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(context, callActive = true) }
+        if (!CallMonitorService.hasMicrophoneForegroundType.value) {
+            runCatching { PhoneStateReceiver.startMonitoringServiceIfPermitted(context, callActive = true) }
+        }
 
-        // Allow telephony audio HAL routing (MODE_IN_CALL) to stabilize so initial mode-switch
-        // does not mute the newly opened MediaRecorder stream.
+        // Wait for both Microphone FGS elevation and telephony audio HAL routing (MODE_IN_CALL)
+        // so Android 11-16 does not treat MediaRecorder as background mic access.
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        for (step in 0 until 4) {
+        for (step in 0 until 12) {
             if (abortRecordingProbe.get()) return
-            if (step > 0 && audioManager?.mode == AudioManager.MODE_IN_CALL) {
+            val micFgsReady = CallMonitorService.hasMicrophoneForegroundType.value
+            val inCallMode = audioManager?.mode == AudioManager.MODE_IN_CALL
+            if (step >= 3 && micFgsReady && inCallMode) {
                 break
             }
-            delay(140L)
+            if (step >= 8 && micFgsReady) {
+                break
+            }
+            delay(70L)
         }
         if (abortRecordingProbe.get()) return
 

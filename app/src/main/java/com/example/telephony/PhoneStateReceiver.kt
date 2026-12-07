@@ -66,12 +66,12 @@ class PhoneStateReceiver : BroadcastReceiver() {
                         withTimeoutOrNull(8_000L) {
                             when (state) {
                                 TelephonyManager.EXTRA_STATE_RINGING -> {
-                                    ensureServiceIfEnrolled(app, context)
+                                    ensureServiceIfEnrolled(app, context, callActive = false)
                                     coordinator.onTelephonyRingingSuspend(incomingNumber)
                                 }
 
                                 TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                                    ensureServiceIfEnrolled(app, context)
+                                    ensureServiceIfEnrolled(app, context, callActive = true)
                                     coordinator.onTelephonyOffHookSuspend(incomingNumber)
                                 }
 
@@ -88,11 +88,17 @@ class PhoneStateReceiver : BroadcastReceiver() {
         }
     }
 
-    private suspend fun ensureServiceIfEnrolled(app: CcmsApplication, context: Context) {
+    private suspend fun ensureServiceIfEnrolled(
+        app: CcmsApplication,
+        context: Context,
+        callActive: Boolean = false,
+    ) {
         if (!hasReadPhoneState(context)) return
         val device = app.container.repository.deviceFlow.firstOrNull()
-        if (device?.isEnrolled == true && !CallMonitorService.isRunning.value) {
-            runCatching { startMonitoringServiceIfPermitted(context) }
+        val needsStart = !CallMonitorService.isRunning.value ||
+            (callActive && !CallMonitorService.hasMicrophoneForegroundType.value)
+        if (device?.isEnrolled == true && needsStart) {
+            runCatching { startMonitoringServiceIfPermitted(context, callActive = callActive) }
         }
     }
 

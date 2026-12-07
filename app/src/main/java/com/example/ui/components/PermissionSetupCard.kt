@@ -28,7 +28,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -163,17 +166,18 @@ fun OptionalAudioBatteryDialog(
     val batteryReady = compatibility.isBatteryOptimizationIgnored
     val overlayReady = compatibility.isOverlayPermissionGranted
     val helperReady = compatibility.hasCaptureAudioOutput || compatibility.isAccessibilityHelperEnabled
+    var showAdvanced by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Voice & Background Settings") },
+        title = { Text("Recording Settings") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "To prevent Android/MIUI from stopping recording when minimized: allow Display Over Apps (stays ON permanently), set Battery to No Restrictions, and on Xiaomi turn ON Autostart + Lock app in Recents.",
+                    text = "Android ${compatibility.androidVersion} blocks minimized apps from recording calls unless these 2 toggles are allowed:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -186,7 +190,7 @@ fun OptionalAudioBatteryDialog(
                             .height(48.dp)
                             .testTag("dialog_grant_permissions_button"),
                     ) {
-                        Text("Allow Phone & Mic Permissions")
+                        Text("1. Allow Phone & Mic Permissions")
                     }
                 }
 
@@ -208,11 +212,11 @@ fun OptionalAudioBatteryDialog(
                             .height(48.dp)
                             .testTag("grant_overlay_exemption_button"),
                     ) {
-                        Text("Allow Display Over Apps (Keep Mic Alive)")
+                        Text("1. Allow Display Over Apps")
                     }
                 } else {
                     Text(
-                        text = "Display Over Apps: Granted (Background Mic Exempt)",
+                        text = "1. Display Over Apps: Ready",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = StatusVerifiedEmerald,
@@ -239,107 +243,121 @@ fun OptionalAudioBatteryDialog(
                     ) {
                         Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(8.dp))
-                        Text("Allow Unrestricted Battery")
+                        Text("2. Allow Unrestricted Battery")
                     }
                 } else {
                     Text(
-                        text = "Battery optimization: Unrestricted",
+                        text = "2. Battery Saver: Unrestricted",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = StatusVerifiedEmerald,
                     )
                 }
 
-                if (compatibility.isXiaomiHyperOs) {
-                    OutlinedButton(
-                        onClick = { CcmsCallAccessibilityService.openXiaomiAutostart(context) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("xiaomi_autostart_button"),
-                    ) {
-                        Text("Xiaomi: Turn ON Autostart")
-                    }
-                    OutlinedButton(
-                        onClick = { CcmsCallAccessibilityService.openXiaomiBatteryNoRestrictions(context) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("xiaomi_battery_no_restrictions_button"),
-                    ) {
-                        Text("Xiaomi: Select 'No restrictions'")
-                    }
+                Text(
+                    text = "Also turn OFF built-in Phone Call Recording or 'Hey Google' Voice Match if calls still record silently.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                TextButton(
+                    onClick = { showAdvanced = !showAdvanced },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("toggle_advanced_settings_button"),
+                ) {
                     Text(
-                        text = "Tip for Xiaomi/Redmi: Open Recent Apps, long-press CCMS Agent, and tap Lock so minimizing never closes Call Audio Helper.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (showAdvanced) "Hide Advanced Options" else "Advanced Options & Diagnostics",
                     )
                 }
 
-                if (!helperReady) {
+                if (showAdvanced) {
+                    if (compatibility.isXiaomiHyperOs) {
+                        OutlinedButton(
+                            onClick = { CcmsCallAccessibilityService.openXiaomiAutostart(context) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("xiaomi_autostart_button"),
+                        ) {
+                            Text("Xiaomi: Background Autostart")
+                        }
+                        OutlinedButton(
+                            onClick = { CcmsCallAccessibilityService.openXiaomiBatteryNoRestrictions(context) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("xiaomi_battery_no_restrictions_button"),
+                        ) {
+                            Text("Xiaomi: Battery No Restrictions")
+                        }
+                    }
+
+                    if (!helperReady) {
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(
+                                    CcmsCallAccessibilityService.openAccessibilitySettingsIntent(context),
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("enable_accessibility_helper_button"),
+                        ) {
+                            Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Call Audio Helper (Accessibility)")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(
+                                    CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("unlock_restricted_settings_button"),
+                        ) {
+                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("App Info (Restricted Settings)")
+                        }
+                    } else {
+                        Text(
+                            text = "CCMS Call Audio Helper: Active",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = StatusVerifiedEmerald,
+                        )
+                    }
+
                     OutlinedButton(
                         onClick = {
-                            context.startActivity(
-                                CcmsCallAccessibilityService.openAccessibilitySettingsIntent(context),
-                            )
+                            onDismiss()
+                            onRunUploadDiagnostics()
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("enable_accessibility_helper_button"),
+                            .testTag("upload_diagnostics_button"),
                     ) {
-                        Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text("Optional: Call Audio Helper")
+                        Text("Run Upload Check (Phone + Server)")
                     }
+
                     OutlinedButton(
                         onClick = {
-                            context.startActivity(
-                                CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
-                            )
+                            onDismiss()
+                            onShowDeviceReport()
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("unlock_restricted_settings_button"),
+                            .testTag("compatibility_details_button"),
                     ) {
-                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text("App Info (Restricted Settings)")
+                        Text("Technical Device Info")
                     }
-                } else {
-                    Text(
-                        text = "CCMS Call Audio Helper: Active",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = StatusVerifiedEmerald,
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onRunUploadDiagnostics()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("upload_diagnostics_button"),
-                ) {
-                    Text("Run Upload Check (Phone + Server)")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onShowDeviceReport()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("compatibility_details_button"),
-                ) {
-                    Text("Technical Device Info")
                 }
             }
         },

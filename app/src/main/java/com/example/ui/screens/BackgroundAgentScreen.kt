@@ -176,11 +176,11 @@ fun BackgroundAgentScreen(
                                     !latestRecordingFailure.isNullOrBlank() ->
                                         "Last call audio issue: $latestRecordingFailure"
                                     !hasBgMicExemption && !compatibility.isBatteryOptimizationIgnored ->
-                                        "Android ${compatibility.androidVersion} needs Display Over Apps (or Call Audio Helper) & Unrestricted Battery so background calls keep real voice when minimized."
+                                        "Allow Display Over Apps & Unrestricted Battery so calls record cleanly when minimized."
                                     !hasBgMicExemption ->
-                                        "Allow Display Over Apps (stays ON permanently) or Call Audio Helper so Android ${compatibility.androidVersion} records voice when minimized."
+                                        "Allow Display Over Apps so Android ${compatibility.androidVersion} lets the mic work when minimized."
                                     else ->
-                                        "Battery Saver is still restricting background calls. Set Battery to No Restrictions so calls stay recorded."
+                                        "Set Battery to Unrestricted so Android does not pause background recording."
                                 }
                                 Text(
                                     text = warningText,
