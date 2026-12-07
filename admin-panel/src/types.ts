@@ -193,3 +193,9 @@ export interface StorageDiagnostics {
   failed_count: number;
 }
 
+export interface BulkDeleteRecordingsResponse {
+  deleted_count: number;
+  skipped_legal_hold: string[];
+  failed_ids: string[];
+}
+

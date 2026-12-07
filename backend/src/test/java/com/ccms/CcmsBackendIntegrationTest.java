@@ -615,5 +615,29 @@ class CcmsBackendIntegrationTest {
             .andExpect(status().isOk())
             .andReturn();
         assertThat(chunkPlay.getResponse().getContentAsByteArray()).isEqualTo(chunkFull);
+
+        // 17. Bulk delete recordings: MANAGER forbidden, ADMIN/SUPER_ADMIN deletes selected & prevents playback
+        mockMvc.perform(post("/api/v1/recordings/bulk-delete")
+                .header("Authorization", "Bearer " + mgrAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "recording_uuids", java.util.List.of(directRecUuid, chunkRecUuid)
+                ))))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/recordings/bulk-delete")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "recording_uuids", java.util.List.of(directRecUuid, chunkRecUuid, "missing-rec-id")
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.deleted_count").value(2))
+            .andExpect(jsonPath("$.skipped_legal_hold.length()").value(0))
+            .andExpect(jsonPath("$.failed_ids[0]").value("missing-rec-id"));
+
+        mockMvc.perform(get("/api/v1/recordings/" + directRecUuid + "/play")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isNotFound());
     }
 }

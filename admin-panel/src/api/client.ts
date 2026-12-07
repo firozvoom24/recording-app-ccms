@@ -2,6 +2,7 @@ import { getApiBaseUrl } from '../config';
 import type {
   AuditLogRecord,
   AuthSession,
+  BulkDeleteRecordingsResponse,
   CreateEnrollmentTokenPayload,
   CreateUserPayload,
   DashboardSummary,
@@ -247,6 +248,43 @@ class CcmsAdminApiClient {
     return this.request<void>(`/api/v1/recordings/${encodeURIComponent(recordingUuid)}`, {
       method: 'DELETE',
     });
+  }
+
+  async bulkDeleteRecordings(recordingUuids: string[]): Promise<BulkDeleteRecordingsResponse> {
+    const uniqueIds = Array.from(new Set(recordingUuids.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return { deleted_count: 0, skipped_legal_hold: [], failed_ids: [] };
+    }
+    try {
+      return await this.request<BulkDeleteRecordingsResponse>('/api/v1/recordings/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ recording_uuids: uniqueIds }),
+      });
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+        let deletedCount = 0;
+        const skippedLegalHold: string[] = [];
+        const failedIds: string[] = [];
+        for (const id of uniqueIds) {
+          try {
+            await this.deleteRecording(id);
+            deletedCount++;
+          } catch (singleErr) {
+            if (singleErr instanceof ApiError && singleErr.status === 409) {
+              skippedLegalHold.push(id);
+            } else {
+              failedIds.push(id);
+            }
+          }
+        }
+        return {
+          deleted_count: deletedCount,
+          skipped_legal_hold: skippedLegalHold,
+          failed_ids: failedIds,
+        };
+      }
+      throw err;
+    }
   }
 
   listDevices(size = 50): Promise<PageResponse<DeviceRecord>> {

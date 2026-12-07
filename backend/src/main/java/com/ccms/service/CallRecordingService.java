@@ -650,6 +650,53 @@ public class CallRecordingService {
         auditService.log("USER", principal.id(), "RECORDING_DELETED", "RECORDING", recordingUuid, null);
     }
 
+    public ApiDtos.BulkDeleteRecordingsResponse bulkDeleteRecordings(
+        List<String> recordingUuids,
+        CcmsPrincipal principal
+    ) {
+        List<String> uniqueIds = recordingUuids == null
+            ? List.of()
+            : recordingUuids.stream()
+                .filter(java.util.Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .distinct()
+                .toList();
+
+        int deletedCount = 0;
+        List<String> skippedLegalHold = new ArrayList<>();
+        List<String> failedIds = new ArrayList<>();
+        Instant now = Instant.now();
+
+        for (String recordingUuid : uniqueIds) {
+            try {
+                RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
+                    .orElse(null);
+                if (rec == null) {
+                    failedIds.add(recordingUuid);
+                    continue;
+                }
+                CallEntity call = callRepository.findById(rec.getCallUuid()).orElse(null);
+                if (call != null) {
+                    enforceCallAccess(call, principal);
+                }
+                if (rec.isLegalHold()) {
+                    skippedLegalHold.add(recordingUuid);
+                    continue;
+                }
+                blobStorageService.deleteBlob(rec.getBlobPath());
+                rec.setDeletedAt(now);
+                recordingRepository.save(rec);
+                auditService.log("USER", principal.id(), "RECORDING_DELETED", "RECORDING", recordingUuid, null);
+                deletedCount++;
+            } catch (Exception ex) {
+                failedIds.add(recordingUuid);
+            }
+        }
+
+        return new ApiDtos.BulkDeleteRecordingsResponse(deletedCount, skippedLegalHold, failedIds);
+    }
+
     private List<String> resolveAllowedEmployeeScope(CcmsPrincipal principal) {
         if (principal.hasRole("SUPER_ADMIN") || principal.hasRole("ADMIN")) {
             return null; // full org visibility

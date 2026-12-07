@@ -120,6 +120,12 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [diagData, setDiagData] = useState<StorageDiagnostics | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
 
+  // Multi-select & bulk delete state (Admin only)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkResult, setBulkResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
+
   const closeWebAudio = useCallback(() => {
     const cur = processorRef.current;
     processorRef.current = null;
@@ -257,6 +263,54 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
       }));
   }, [users]);
 
+  const selectableOnPage = useMemo(
+    () => recordings.filter((r) => !r.legal_hold),
+    [recordings]
+  );
+
+  const selectedOnPageCount = useMemo(
+    () => selectableOnPage.filter((r) => selectedIds.has(r.recording_uuid)).length,
+    [selectableOnPage, selectedIds]
+  );
+
+  const allOnPageSelected =
+    selectableOnPage.length > 0 && selectedOnPageCount === selectableOnPage.length;
+  const someOnPageSelected = selectedOnPageCount > 0 && !allOnPageSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someOnPageSelected;
+    }
+  }, [someOnPageSelected]);
+
+  const toggleSelectOne = (recordingUuid: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(recordingUuid)) {
+        next.delete(recordingUuid);
+      } else {
+        next.add(recordingUuid);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllOnPage = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allOnPageSelected) {
+        for (const rec of selectableOnPage) {
+          next.delete(rec.recording_uuid);
+        }
+      } else {
+        for (const rec of selectableOnPage) {
+          next.add(rec.recording_uuid);
+        }
+      }
+      return next;
+    });
+  };
+
   const handlePlay = async (rec: RecordingSummary) => {
     cleanupAudioUrl();
     setActiveRec(rec);
@@ -288,6 +342,12 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
     }
     try {
       await apiClient.deleteRecording(rec.recording_uuid);
+      setSelectedIds((prev) => {
+        if (!prev.has(rec.recording_uuid)) return prev;
+        const next = new Set(prev);
+        next.delete(rec.recording_uuid);
+        return next;
+      });
       if (activeRec?.recording_uuid === rec.recording_uuid) {
         cleanupAudioUrl();
         setActiveRec(null);
@@ -295,6 +355,67 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
       await loadRecordings(page);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Delete failed');
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || bulkDeleting) return;
+    if (
+      !window.confirm(
+        `Delete ${ids.length} selected recording(s)? This permanently removes their stored audio files.`
+      )
+    ) {
+      return;
+    }
+
+    setBulkDeleting(true);
+    setError(null);
+    setBulkResult(null);
+    try {
+      const res = await apiClient.bulkDeleteRecordings(ids);
+      const retainedIds = new Set<string>([
+        ...(res.skipped_legal_hold || []),
+        ...(res.failed_ids || []),
+      ]);
+      if (activeRec && selectedIds.has(activeRec.recording_uuid) && !retainedIds.has(activeRec.recording_uuid)) {
+        cleanupAudioUrl();
+        setActiveRec(null);
+      }
+
+      setSelectedIds((prev) => {
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (retainedIds.has(id)) {
+            next.add(id);
+          }
+        }
+        return next;
+      });
+
+      const parts: string[] = [`Deleted ${res.deleted_count} recording(s)`];
+      if (res.skipped_legal_hold.length > 0) {
+        parts.push(`${res.skipped_legal_hold.length} skipped (Legal Hold)`);
+      }
+      if (res.failed_ids.length > 0) {
+        parts.push(`${res.failed_ids.length} failed`);
+      }
+      setBulkResult({
+        type: res.failed_ids.length > 0 && res.deleted_count === 0 ? 'error' : 'success',
+        text: parts.join(' · ') + '.',
+      });
+
+      const remainingOnPage = recordings.length - res.deleted_count;
+      const nextPage = remainingOnPage <= 0 && page > 0 ? page - 1 : page;
+      if (nextPage !== page) {
+        setPage(nextPage);
+      } else {
+        await loadRecordings(page);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Bulk delete failed');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -306,6 +427,8 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
     setPhoneNumber('');
     setFromDate('');
     setToDate('');
+    setSelectedIds(new Set());
+    setBulkResult(null);
     setPage(0);
   };
 
@@ -698,12 +821,78 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
 
       {error && <div className="alert alert-error">{error}</div>}
 
+      {bulkResult && (
+        <div
+          className={`alert ${bulkResult.type === 'error' ? 'alert-error' : 'alert-success'}`}
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}
+        >
+          <span>{bulkResult.text}</span>
+          <button
+            className="btn btn-sm"
+            onClick={() => setBulkResult(null)}
+            title="Dismiss message"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {isAdmin && selectedIds.size > 0 && (
+        <div className="bulk-action-bar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: 13 }}>
+              {selectedIds.size} recording{selectedIds.size === 1 ? '' : 's'} selected
+            </strong>
+            <span className="muted">
+              ({selectedOnPageCount} on this page)
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              className="btn btn-sm"
+              disabled={bulkDeleting}
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Clear Selection
+            </button>
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={bulkDeleting}
+              onClick={() => void handleBulkDelete()}
+            >
+              <Trash2 size={13} />
+              {bulkDeleting ? 'Deleting...' : `Delete Selected (${selectedIds.size})`}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Recordings Table */}
       <div className="card" style={{ padding: 0 }}>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
+                {isAdmin && (
+                  <th style={{ width: 40, textAlign: 'center' }}>
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      className="checkbox-input"
+                      aria-label="Select all recordings on this page"
+                      checked={allOnPageSelected}
+                      disabled={selectableOnPage.length === 0 || bulkDeleting}
+                      title={
+                        selectableOnPage.length === 0
+                          ? 'No selectable recordings on this page'
+                          : allOnPageSelected
+                            ? 'Deselect all on this page'
+                            : 'Select all on this page'
+                      }
+                      onChange={toggleSelectAllOnPage}
+                    />
+                  </th>
+                )}
                 <th>User / Employee</th>
                 <th>Call Details</th>
                 <th>Device</th>
@@ -716,13 +905,32 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
             <tbody>
               {!loading && recordings.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: 36 }} className="muted">
+                  <td colSpan={isAdmin ? 8 : 7} style={{ textAlign: 'center', padding: 36 }} className="muted">
                     No call recordings matched your filters.
                   </td>
                 </tr>
               ) : (
-                recordings.map((rec) => (
-                  <tr key={rec.recording_uuid}>
+                recordings.map((rec) => {
+                  const isSelected = isAdmin && selectedIds.has(rec.recording_uuid);
+                  return (
+                  <tr key={rec.recording_uuid} className={isSelected ? 'row-selected' : undefined}>
+                    {isAdmin && (
+                      <td style={{ textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          className="checkbox-input"
+                          aria-label={`Select recording ${rec.recording_uuid}`}
+                          checked={isSelected}
+                          disabled={rec.legal_hold || bulkDeleting}
+                          title={
+                            rec.legal_hold
+                              ? 'Cannot select while Legal Hold is active'
+                              : 'Select recording for bulk delete'
+                          }
+                          onChange={() => toggleSelectOne(rec.recording_uuid)}
+                        />
+                      </td>
+                    )}
                     <td>
                       <div style={{ fontWeight: 600 }}>
                         {rec.employee_name || 'Unassigned'}
@@ -856,7 +1064,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                         {isAdmin && (
                           <button
                             className="btn btn-danger btn-sm"
-                            disabled={rec.legal_hold}
+                            disabled={rec.legal_hold || bulkDeleting}
                             title={
                               rec.legal_hold
                                 ? 'Cannot delete while Legal Hold is active'
@@ -870,7 +1078,8 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
