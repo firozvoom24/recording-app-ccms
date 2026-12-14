@@ -24,30 +24,51 @@ class PhoneStateReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED -> {
                 val pendingResult = goAsync()
                 receiverScope.launch {
-                    try {
-                        withTimeoutOrNull(8_000L) {
-                            app.container.repository.ensureInitialized()
-                            app.container.repository.reconcileInterruptedCalls()
-                            app.container.repository.logAudit(
-                                eventType = "DEVICE_BOOT_COMPLETED",
-                                actor = "SYSTEM_RECEIVER",
-                                subjectUuid = null,
-                                details = "Device rebooted; reconciled interrupted calls and scheduled WorkManager sync",
-                            )
-                            val device = app.container.repository.deviceFlow.firstOrNull()
-                            val config = app.container.repository.configFlow.firstOrNull()
-                            if (device?.isEnrolled == true) {
-                                app.container.syncScheduler.schedulePeriodicJobs(config)
-                                if (hasReadPhoneState(context)) {
-                                    runCatching { startMonitoringServiceIfPermitted(context) }
-                                }
-                                if (app.container.repository.hasPendingSyncItems()) {
-                                    app.container.syncScheduler.triggerImmediateSync(
-                                        wifiOnly = config?.wifiOnlyUpload ?: false,
-                                        requireCharging = config?.requireChargingForUpload ?: false,
-                                    )
-                                }
+                    val workJob = receiverScope.launch {
+                        app.container.repository.ensureInitialized()
+                        app.container.repository.reconcileInterruptedCalls(
+                            excludeCallUuid = app.container.callStateMachine.currentActiveCall()?.callUuid,
+                        )
+                        app.container.repository.logAudit(
+                            eventType = "DEVICE_BOOT_COMPLETED",
+                            actor = "SYSTEM_RECEIVER",
+                            subjectUuid = null,
+                            details = "Device rebooted; reconciled interrupted calls and scheduled WorkManager sync",
+                        )
+                        val device = app.container.repository.deviceFlow.firstOrNull()
+                        val config = app.container.repository.configFlow.firstOrNull()
+                        if (device?.isEnrolled == true) {
+                            app.container.syncScheduler.schedulePeriodicJobs(config)
+                            if (hasReadPhoneState(context)) {
+                                runCatching { startMonitoringServiceIfPermitted(context) }
                             }
+                            if (app.container.repository.hasPendingSyncItems()) {
+                                app.container.syncScheduler.triggerImmediateSync(
+                                    wifiOnly = config?.wifiOnlyUpload ?: false,
+                                    requireCharging = config?.requireChargingForUpload ?: false,
+                                )
+                            }
+                        }
+                    }
+                    try {
+                        withTimeoutOrNull(7_500L) {
+                            workJob.join()
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
+            ACTION_ENSURE_MONITOR -> {
+                val pendingResult = goAsync()
+                receiverScope.launch {
+                    val workJob = receiverScope.launch {
+                        ensureServiceIfEnrolled(app, context, callActive = false)
+                    }
+                    try {
+                        withTimeoutOrNull(5_000L) {
+                            workJob.join()
                         }
                     } finally {
                         pendingResult.finish()
@@ -62,23 +83,26 @@ class PhoneStateReceiver : BroadcastReceiver() {
 
                 val pendingResult = goAsync()
                 receiverScope.launch {
-                    try {
-                        withTimeoutOrNull(8_000L) {
-                            when (state) {
-                                TelephonyManager.EXTRA_STATE_RINGING -> {
-                                    ensureServiceIfEnrolled(app, context, callActive = false)
-                                    coordinator.onTelephonyRingingSuspend(incomingNumber)
-                                }
-
-                                TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                                    ensureServiceIfEnrolled(app, context, callActive = true)
-                                    coordinator.onTelephonyOffHookSuspend(incomingNumber)
-                                }
-
-                                TelephonyManager.EXTRA_STATE_IDLE -> {
-                                    coordinator.onTelephonyIdleSuspend()
-                                }
+                    val workJob = receiverScope.launch {
+                        when (state) {
+                            TelephonyManager.EXTRA_STATE_RINGING -> {
+                                ensureServiceIfEnrolled(app, context, callActive = false)
+                                coordinator.onTelephonyRinging(incomingNumber).join()
                             }
+
+                            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                                ensureServiceIfEnrolled(app, context, callActive = true)
+                                coordinator.onTelephonyOffHook(incomingNumber).join()
+                            }
+
+                            TelephonyManager.EXTRA_STATE_IDLE -> {
+                                coordinator.onTelephonyIdle().join()
+                            }
+                        }
+                    }
+                    try {
+                        withTimeoutOrNull(7_500L) {
+                            workJob.join()
                         }
                     } finally {
                         pendingResult.finish()
@@ -103,6 +127,7 @@ class PhoneStateReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        const val ACTION_ENSURE_MONITOR = "com.example.action.ENSURE_MONITOR"
         private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         private fun hasReadPhoneState(context: Context): Boolean {

@@ -87,6 +87,7 @@ fun CcmsApp(
                             viewModel.activateWithOneTimeToken(token) {
                                 navController.navigate(BackgroundAgentRoute) {
                                     popUpTo(ConsentAndEnrollRoute) { inclusive = true }
+                                    launchSingleTop = true
                                 }
                             }
                         },

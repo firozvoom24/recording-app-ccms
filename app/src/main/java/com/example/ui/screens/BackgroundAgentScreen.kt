@@ -81,10 +81,11 @@ fun BackgroundAgentScreen(
     var showOptionalSettingsDialog by remember { mutableStateOf(false) }
     var showCompatibilityDialog by remember { mutableStateOf(false) }
     val coreGranted = remember(compatibility) { hasCoreRecordingPermissions(compatibility) }
-    val hasBgMicExemption = compatibility.isAccessibilityHelperEnabled || compatibility.isOverlayPermissionGranted
+    val allVoiceProtectionsReady = compatibility.isAccessibilityHelperEnabled &&
+        compatibility.isOverlayPermissionGranted &&
+        compatibility.isBatteryOptimizationIgnored
     val needsVoiceCaptureSetup = remember(compatibility) {
-        !compatibility.hasCaptureAudioOutput &&
-            (!compatibility.isBatteryOptimizationIgnored || !hasBgMicExemption)
+        !compatibility.hasCaptureAudioOutput && !allVoiceProtectionsReady
     }
 
     Box(
@@ -175,9 +176,9 @@ fun BackgroundAgentScreen(
                                 val warningText = when {
                                     !latestRecordingFailure.isNullOrBlank() ->
                                         "Last call audio issue: $latestRecordingFailure"
-                                    !hasBgMicExemption && !compatibility.isBatteryOptimizationIgnored ->
-                                        "Allow Display Over Apps & Unrestricted Battery so calls record cleanly when minimized."
-                                    !hasBgMicExemption ->
+                                    !compatibility.isAccessibilityHelperEnabled ->
+                                        "Enable Call Audio Helper in Settings so Android ${compatibility.androidVersion} does not mute minimized calls."
+                                    !compatibility.isOverlayPermissionGranted ->
                                         "Allow Display Over Apps so Android ${compatibility.androidVersion} lets the mic work when minimized."
                                     else ->
                                         "Set Battery to Unrestricted so Android does not pause background recording."

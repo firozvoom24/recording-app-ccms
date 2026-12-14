@@ -177,7 +177,7 @@ fun OptionalAudioBatteryDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Android ${compatibility.androidVersion} blocks minimized apps from recording calls unless these 2 toggles are allowed:",
+                    text = "Android ${compatibility.androidVersion} blocks minimized apps from recording calls unless these 3 items are enabled:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -190,7 +190,7 @@ fun OptionalAudioBatteryDialog(
                             .height(48.dp)
                             .testTag("dialog_grant_permissions_button"),
                     ) {
-                        Text("1. Allow Phone & Mic Permissions")
+                        Text("Allow Phone & Mic Permissions")
                     }
                 }
 
@@ -254,6 +254,43 @@ fun OptionalAudioBatteryDialog(
                     )
                 }
 
+                if (!helperReady) {
+                    Button(
+                        onClick = {
+                            context.startActivity(
+                                CcmsCallAccessibilityService.openAccessibilitySettingsIntent(context),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("enable_accessibility_helper_button"),
+                    ) {
+                        Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("3. Enable Call Audio Helper")
+                    }
+                    TextButton(
+                        onClick = {
+                            context.startActivity(
+                                CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unlock_restricted_settings_button"),
+                    ) {
+                        Text("Toggle greyed out? Open App Info -> Allow Restricted Settings")
+                    }
+                } else {
+                    Text(
+                        text = "3. CCMS Call Audio Helper: Active",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = StatusVerifiedEmerald,
+                    )
+                }
+
                 Text(
                     text = "Also turn OFF built-in Phone Call Recording or 'Hey Google' Voice Match if calls still record silently.",
                     style = MaterialTheme.typography.bodySmall,
@@ -291,46 +328,6 @@ fun OptionalAudioBatteryDialog(
                         ) {
                             Text("Xiaomi: Battery No Restrictions")
                         }
-                    }
-
-                    if (!helperReady) {
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(
-                                    CcmsCallAccessibilityService.openAccessibilitySettingsIntent(context),
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("enable_accessibility_helper_button"),
-                        ) {
-                            Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text("Call Audio Helper (Accessibility)")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(
-                                    CcmsCallAccessibilityService.openAppInfoSettingsIntent(context),
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("unlock_restricted_settings_button"),
-                        ) {
-                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text("App Info (Restricted Settings)")
-                        }
-                    } else {
-                        Text(
-                            text = "CCMS Call Audio Helper: Active",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = StatusVerifiedEmerald,
-                        )
                     }
 
                     OutlinedButton(

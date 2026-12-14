@@ -45,6 +45,7 @@ data class ActiveRecordingSession(
     val candidates: List<CallRecordingEngine.SourceCandidate> = emptyList(),
     val triedCandidateIndices: MutableSet<Int> = mutableSetOf(),
     val fgsMicActiveAtStart: Boolean = false,
+    @Volatile var wrapAroundCount: Int = 0,
     val peakAmplitude: AtomicInteger = AtomicInteger(0),
     val silencedBySystem: AtomicBoolean = AtomicBoolean(false),
     @Volatile var currentlySilenced: AtomicBoolean = AtomicBoolean(false),
@@ -104,6 +105,17 @@ class CallRecordingEngine(
         runCatching { recorder?.reset() }
         runCatching { recorder?.release() }
         staleSession?.tempPlaintextFile?.delete()
+    }
+
+    fun cleanupStaleStagingFiles(): Int {
+        if (isRecording()) return 0
+        val stagingDir = File(context.cacheDir, "rec_staging")
+        if (!stagingDir.exists()) return 0
+        var removed = 0
+        stagingDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.delete()) removed++
+        }
+        return removed
     }
 
     data class SourceCandidate(
@@ -424,9 +436,25 @@ class CallRecordingEngine(
                         session.currentlySilenced.set(true)
                         session.silencedBySystem.set(true)
                     }
-                    val shouldFailover = hasUntriedCandidate && (
-                        (session.currentlySilenced.get() && sourceElapsedMs >= 850L) ||
-                            sourceElapsedMs >= 2_500L
+                    val canRetryAfterRingback = !hasUntriedCandidate &&
+                        session.wrapAroundCount == 0 &&
+                        session.candidates.size > 1 &&
+                        sourceElapsedMs >= 10_000L
+                    if (canRetryAfterRingback) {
+                        synchronized(stateLock) {
+                            if (activeSession?.recordingUuid == recordingUuid && session.wrapAroundCount == 0) {
+                                session.wrapAroundCount = 1
+                                session.triedCandidateIndices.clear()
+                                session.triedCandidateIndices.add(session.currentCandidateIndex)
+                            }
+                        }
+                    }
+                    val untriedNow = synchronized(stateLock) {
+                        session.triedCandidateIndices.size < session.candidates.size
+                    }
+                    val shouldFailover = untriedNow && (
+                        (session.currentlySilenced.get() && sourceElapsedMs >= 900L) ||
+                            sourceElapsedMs >= 6_000L
                         )
                     if (shouldFailover) {
                         attemptMidCallFailover(session, stagingDir)
@@ -636,28 +664,45 @@ class CallRecordingEngine(
     ): String {
         val fgsMicActive = fgsMicActiveAtStart || CallMonitorService.hasMicrophoneForegroundType.value
         val micFgsError = CallMonitorService.lastMicFgsError.value
-        val hasBgMicExemption = report.isAccessibilityHelperEnabled || report.isOverlayPermissionGranted
+        val helperOn = report.isAccessibilityHelperEnabled
+        val overlayOn = report.isOverlayPermissionGranted
         return when {
             !fgsMicActive && !micFgsError.isNullOrBlank() ->
-                "Android blocked background microphone service ($micFgsError). Open CCMS Agent -> Settings and enable Display Over Apps & Battery No Restrictions."
-            !hasBgMicExemption && !fgsMicActive ->
-                "Android blocked background mic capture on $audioSourceLabel (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps & Battery No Restrictions."
+                "Android blocked background microphone service ($micFgsError). Open CCMS Agent -> Settings and enable Display Over Apps, Battery No Restrictions & Call Audio Helper."
             !fgsMicActive ->
-                "Background mic service did not elevate in time for $audioSourceLabel. Open CCMS Agent -> Settings -> confirm Display Over Apps & Battery No Restrictions."
-            !hasBgMicExemption ->
+                "Background mic service did not elevate in time for $audioSourceLabel. Open CCMS Agent -> Settings and enable Display Over Apps, Battery No Restrictions & Call Audio Helper."
+            !helperOn ->
+                "Android muted background $audioSourceLabel during the call (peak amplitude 0) because CCMS Call Audio Helper (Accessibility) is OFF. Open CCMS Agent -> Settings -> enable Call Audio Helper."
+            !overlayOn ->
                 "Android silenced $audioSourceLabel during the call (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps & Battery No Restrictions."
             explicitConcurrentSilencing ->
                 "Android silenced audio source $audioSourceLabel during the call (peak amplitude 0). Turn off Phone app's built-in Call Recording or Google Voice Match if active."
             else ->
-                "Audio source $audioSourceLabel captured zero voice (peak amplitude 0). Check Display Over Apps, Battery No Restrictions, and built-in Call Recording."
+                "Audio source $audioSourceLabel captured zero voice (peak amplitude 0). Turn off built-in Phone Call Recording / Hey Google and verify Call Audio Helper & Battery No Restrictions."
         }
+    }
+
+    private fun matchesExpectedSource(
+        config: AudioRecordingConfiguration,
+        expectedAudioSource: Int,
+    ): Boolean {
+        if (config.clientAudioSource == expectedAudioSource) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && config.audioSource == expectedAudioSource) {
+            return true
+        }
+        if (expectedAudioSource == MediaRecorder.AudioSource.DEFAULT &&
+            config.clientAudioSource == MediaRecorder.AudioSource.MIC
+        ) {
+            return true
+        }
+        return false
     }
 
     private fun isSourceActivelySilenced(expectedAudioSource: Int): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
         val configs = runCatching { am.activeRecordingConfigurations }.getOrNull() ?: return false
-        val matching = configs.filter { it.clientAudioSource == expectedAudioSource }
+        val matching = configs.filter { matchesExpectedSource(it, expectedAudioSource) }
         return matching.isNotEmpty() && matching.any { it.isClientSilenced }
     }
 
@@ -670,7 +715,7 @@ class CallRecordingEngine(
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
         val cb = object : AudioManager.AudioRecordingCallback() {
             override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
-                val matching = configs.filter { it.clientAudioSource == expectedAudioSource }
+                val matching = configs.filter { matchesExpectedSource(it, expectedAudioSource) }
                 if (matching.isEmpty()) return
                 val silencedNow = matching.any { it.isClientSilenced }
                 currentlySilenced.set(silencedNow)

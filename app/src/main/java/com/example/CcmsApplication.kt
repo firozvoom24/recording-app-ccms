@@ -73,6 +73,11 @@ class CcmsApplication : Application() {
         createNotificationChannels()
         appScope.launch {
             container.repository.ensureInitialized()
+            container.repository.reconcileInterruptedCalls(
+                excludeCallUuid = container.callStateMachine.currentActiveCall()?.callUuid,
+            )
+            container.recordingEngine.cleanupStaleStagingFiles()
+            container.encryptedAudioStorage.cleanupStaleUploadStaging()
             val device = container.database.deviceDao().getDevice()
             if (device?.isEnrolled == true) {
                 val config = container.database.configurationDao().getConfig()

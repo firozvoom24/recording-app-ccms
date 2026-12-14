@@ -17,6 +17,7 @@ data class CallLogResolution(
     val contactName: String?,
     val direction: CallDirection?,
     val callDurationSec: Long,
+    val startDeltaMs: Long = Long.MAX_VALUE,
 )
 
 object CallNumberResolver {
@@ -134,6 +135,7 @@ object CallNumberResolver {
                             contactName = rawName,
                             direction = dir,
                             callDurationSec = durationSec,
+                            startDeltaMs = delta,
                         )
                     } else if (bestMatch == null) {
                         bestMatch = CallLogResolution(
@@ -141,6 +143,7 @@ object CallNumberResolver {
                             contactName = rawName,
                             direction = dir,
                             callDurationSec = durationSec,
+                            startDeltaMs = delta,
                         )
                     }
                 }

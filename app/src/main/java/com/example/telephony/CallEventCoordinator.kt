@@ -12,6 +12,7 @@ import com.example.recording.RecordingStartResult
 import com.example.sync.SyncScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.firstOrNull
@@ -36,8 +37,8 @@ class CallEventCoordinator(
         stateMachine.onCallScreened(phoneNumber, direction, rejectedBySystem)
     }
 
-    fun onTelephonyRinging(incomingNumber: String?, simSlotIndex: Int? = null) {
-        scope.launch {
+    fun onTelephonyRinging(incomingNumber: String?, simSlotIndex: Int? = null): Job {
+        return scope.launch {
             onTelephonyRingingSuspend(incomingNumber, simSlotIndex)
         }
     }
@@ -56,8 +57,8 @@ class CallEventCoordinator(
         }
     }
 
-    fun onTelephonyOffHook(numberHint: String? = null, simSlotIndex: Int? = null) {
-        scope.launch {
+    fun onTelephonyOffHook(numberHint: String? = null, simSlotIndex: Int? = null): Job {
+        return scope.launch {
             onTelephonyOffHookSuspend(numberHint, simSlotIndex)
         }
     }
@@ -83,9 +84,9 @@ class CallEventCoordinator(
         }
     }
 
-    fun onTelephonyIdle(rejectedHint: Boolean = false) {
+    fun onTelephonyIdle(rejectedHint: Boolean = false): Job {
         abortRecordingProbe.set(true)
-        scope.launch {
+        return scope.launch {
             onTelephonyIdleSuspend(rejectedHint)
         }
     }
@@ -120,6 +121,7 @@ class CallEventCoordinator(
                 callEndUtc = baseOutcome.callEndUtc,
             )
             if (callLogEntry == null ||
+                callLogEntry.startDeltaMs > 8_000L ||
                 (remoteNumber == null && callLogEntry.phoneNumber == null) ||
                 (remoteNumber != null && !samePhoneTail(remoteNumber, callLogEntry.phoneNumber))
             ) {
@@ -130,7 +132,7 @@ class CallEventCoordinator(
                     callStartUtc = baseOutcome.callStartUtc,
                     callEndUtc = baseOutcome.callEndUtc,
                 )
-                if (callLogEntry == null && remoteNumber == null) {
+                if ((callLogEntry == null || callLogEntry.startDeltaMs > 8_000L) && remoteNumber == null) {
                     delay(700L)
                     callLogEntry = CallNumberResolver.resolveCallLogEntry(
                         context = context,

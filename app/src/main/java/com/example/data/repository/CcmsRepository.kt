@@ -148,7 +148,6 @@ class CcmsRepository(
                 ),
             )
         }
-        reconcileInterruptedCalls()
     }
 
     suspend fun recordEmployeeConsent(accepted: Boolean, policyVersion: String = "DPDP-CCMS-2026.1") {
@@ -684,8 +683,10 @@ class CcmsRepository(
         val stagedUpload = encryptedAudioStorage.verifyAndStageUploadFile(rec)
         if (stagedUpload == null) {
             val reason = "Local encrypted file failed SHA-256 / GCM integrity check or decryption prior to upload."
+            val failedAt = System.currentTimeMillis()
             recordingDao.markUploadResult(rec.recordingUuid, RecordingStatus.FAILED.name, false, false, null)
-            callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.FAILED.name, System.currentTimeMillis())
+            recordingDao.markLocallyDeleted(rec.recordingUuid, failedAt)
+            callDao.updateRecordingStatus(rec.callUuid, RecordingStatus.FAILED.name, failedAt)
             return reportMetadataOnlyRecording(rec, deviceUuid, RecordingStatus.FAILED.name, reason)
         }
 
@@ -930,11 +931,14 @@ class CcmsRepository(
         return purged
     }
 
-    suspend fun reconcileInterruptedCalls() {
+    suspend fun reconcileInterruptedCalls(excludeCallUuid: String? = null) {
         val dangling = callDao.getActiveCalls()
         if (dangling.isEmpty()) return
         val now = System.currentTimeMillis()
         for (call in dangling) {
+            if (excludeCallUuid != null && call.callUuid == excludeCallUuid) {
+                continue
+            }
             callDao.upsertCall(
                 call.copy(
                     callState = CallState.INTERRUPTED.name,
@@ -943,6 +947,25 @@ class CcmsRepository(
                     updatedAtUtc = now,
                 ),
             )
+            val requeued = syncQueueDao.requeueIfCompleted(
+                entityType = SyncEntityType.CALL_METADATA.name,
+                entityUuid = call.callUuid,
+                nowUtc = now,
+            )
+            if (requeued == 0) {
+                syncQueueDao.enqueueIfAbsent(
+                    SyncQueueEntity(
+                        entityType = SyncEntityType.CALL_METADATA.name,
+                        entityUuid = call.callUuid,
+                        status = SyncStatus.PENDING.name,
+                        retryCount = 0,
+                        nextRetryUtc = now,
+                        lastError = null,
+                        createdAtUtc = now,
+                        updatedAtUtc = now,
+                    ),
+                )
+            }
             logAudit(
                 eventType = "CALL_INTERRUPTED_RECONCILED",
                 actor = "PROCESS_RECOVERY",

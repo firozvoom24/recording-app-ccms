@@ -114,15 +114,11 @@ class CallMonitorService : Service() {
         if (!hasPhoneState) return
 
         runCatching {
-            val restartIntent = Intent(applicationContext, CallMonitorService::class.java).apply {
-                putExtra(EXTRA_CALL_ACTIVE, false)
+            val restartIntent = Intent(applicationContext, PhoneStateReceiver::class.java).apply {
+                action = PhoneStateReceiver.ACTION_ENSURE_MONITOR
             }
             val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(applicationContext, 4103, restartIntent, flags)
-            } else {
-                PendingIntent.getService(applicationContext, 4103, restartIntent, flags)
-            }
+            val pi = PendingIntent.getBroadcast(applicationContext, 4103, restartIntent, flags)
             val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             am?.set(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP,

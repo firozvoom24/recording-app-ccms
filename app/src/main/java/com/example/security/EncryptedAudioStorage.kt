@@ -162,6 +162,16 @@ class EncryptedAudioStorage(
         return count
     }
 
+    fun cleanupStaleUploadStaging(): Int {
+        val stagingDir = File(context.cacheDir, "upload_staging")
+        if (!stagingDir.exists()) return 0
+        var removed = 0
+        stagingDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.delete()) removed++
+        }
+        return removed
+    }
+
     companion object {
         fun sha256Hex(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")

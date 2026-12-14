@@ -39,11 +39,13 @@ function getFailureRemediationHint(reason: string | null): string | null {
   const lower = reason.toLowerCase();
   if (
     lower.includes('silenced') ||
+    lower.includes('muted background') ||
+    lower.includes('captured zero voice') ||
     lower.includes('peak amplitude 0') ||
     lower.includes('concurrent capture') ||
     lower.includes('background mic')
   ) {
-    return 'Fix on phone: Open CCMS Agent -> Settings -> Enable Call Audio Helper & Battery No Restrictions, and turn off built-in Phone Call Recording / Hey Google.';
+    return 'Fix on phone: Open CCMS Agent -> Settings -> Enable Display Over Apps, Unrestricted Battery & Call Audio Helper, and turn off built-in Phone Call Recording / Hey Google.';
   }
   return null;
 }
