@@ -725,5 +725,155 @@ class CcmsBackendIntegrationTest {
                 .header("Authorization", "Bearer " + adminAccess))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.totalElements").value(0));
+
+        // 20. Enrollment tokens list/delete/delete-all and device delete/bulk-delete
+        MvcResult spareTokenRes = mockMvc.perform(post("/api/v1/devices/enrollment-tokens")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "device_code", "DEV-TEMP-99",
+                    "expires_in_minutes", 30
+                ))))
+            .andExpect(status().isCreated())
+            .andReturn();
+        String spareToken = objectMapper.readTree(spareTokenRes.getResponse().getContentAsString())
+            .get("enrollment_token").asText();
+
+        MvcResult tokensListRes = mockMvc.perform(get("/api/v1/devices/enrollment-tokens")
+                .header("Authorization", "Bearer " + mgrAccess))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode tokensJson = objectMapper.readTree(tokensListRes.getResponse().getContentAsString());
+        String spareTokenId = null;
+        for (JsonNode t : tokensJson) {
+            if ("DEV-TEMP-99".equals(t.get("device_code").asText())) {
+                spareTokenId = t.get("id").asText();
+                assertThat(t.get("status").asText()).isEqualTo("ACTIVE");
+            }
+        }
+        assertThat(spareTokenId).isNotBlank();
+
+        // MANAGER cannot delete tokens or devices
+        mockMvc.perform(delete("/api/v1/devices/enrollment-tokens/" + spareTokenId)
+                .header("Authorization", "Bearer " + mgrAccess))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/devices/enrollment-tokens/delete-all")
+                .header("Authorization", "Bearer " + mgrAccess))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/v1/devices/" + reissuedDeviceUuid)
+                .header("Authorization", "Bearer " + mgrAccess))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/devices/bulk-delete")
+                .header("Authorization", "Bearer " + mgrAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "device_uuids", java.util.List.of(reissuedDeviceUuid)
+                ))))
+            .andExpect(status().isForbidden());
+
+        // ADMIN deletes the unused token and enrollment with it fails
+        mockMvc.perform(delete("/api/v1/devices/enrollment-tokens/" + spareTokenId)
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/v1/devices/enroll")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "enrollment_token", spareToken,
+                    "device_uuid", UUID.randomUUID().toString(),
+                    "device_code", "DEV-TEMP-99",
+                    "manufacturer", "Google",
+                    "model", "Pixel 9",
+                    "android_version", "15",
+                    "api_level", 35,
+                    "app_version", "1.0.0",
+                    "consent_accepted", true,
+                    "consent_policy_version", "2026.1"
+                ))))
+            .andExpect(status().isUnauthorized());
+
+        // Enroll a second spare device to exercise bulk-delete separately from single delete
+        MvcResult bulkTokenRes = mockMvc.perform(post("/api/v1/devices/enrollment-tokens")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "device_code", "DEV-BULK-02",
+                    "expires_in_minutes", 30
+                ))))
+            .andExpect(status().isCreated())
+            .andReturn();
+        String bulkToken = objectMapper.readTree(bulkTokenRes.getResponse().getContentAsString())
+            .get("enrollment_token").asText();
+        String bulkDeviceUuid = UUID.randomUUID().toString();
+        mockMvc.perform(post("/api/v1/devices/enroll")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "enrollment_token", bulkToken,
+                    "device_uuid", bulkDeviceUuid,
+                    "device_code", "DEV-BULK-02",
+                    "manufacturer", "Google",
+                    "model", "Pixel 8",
+                    "android_version", "15",
+                    "api_level", 35,
+                    "app_version", "1.0.0",
+                    "consent_accepted", true,
+                    "consent_policy_version", "2026.1"
+                ))))
+            .andExpect(status().isOk());
+
+        // Single delete device revokes access and hides device
+        mockMvc.perform(delete("/api/v1/devices/" + reissuedDeviceUuid)
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/v1/devices/" + reissuedDeviceUuid)
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isNotFound());
+
+        mockMvc.perform(post("/api/v1/devices/heartbeat")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "device_uuid", reissuedDeviceUuid,
+                    "battery_level", 85,
+                    "network_type", "WIFI",
+                    "available_storage_bytes", 12_000_000_000L,
+                    "app_version", "1.0.0",
+                    "android_version", "15",
+                    "recording_capability", "MIC_FALLBACK",
+                    "pending_upload_count", 0,
+                    "timestamp_utc", System.currentTimeMillis()
+                ))))
+            .andExpect(status().isNotFound());
+
+        // Bulk delete remaining device
+        mockMvc.perform(post("/api/v1/devices/bulk-delete")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "device_uuids", java.util.List.of(bulkDeviceUuid, "nonexistent-device-id")
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.deleted_count").value(1));
+
+        mockMvc.perform(get("/api/v1/devices")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.totalElements").value(0));
+
+        // Delete all remaining enrollment tokens
+        mockMvc.perform(post("/api/v1/devices/enrollment-tokens/delete-all")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.deleted_count").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)));
+
+        mockMvc.perform(get("/api/v1/devices/enrollment-tokens")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(0));
     }
 }
+

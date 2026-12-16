@@ -298,4 +298,24 @@ public final class ApiDtos {
         @JsonProperty("skipped_legal_hold") List<String> skippedLegalHold,
         @JsonProperty("failed_ids") List<String> failedIds
     ) {}
+
+    public record EnrollmentTokenSummaryDto(
+        String id,
+        @JsonProperty("device_code") String deviceCode,
+        @JsonProperty("assigned_employee_id") String assignedEmployeeId,
+        @JsonProperty("assigned_employee_name") String assignedEmployeeName,
+        @JsonProperty("expires_at_utc") long expiresAtUtc,
+        @JsonProperty("used_at_utc") Long usedAtUtc,
+        @JsonProperty("enrolled_device_uuid") String enrolledDeviceUuid,
+        String status,
+        @JsonProperty("created_at") String createdAt
+    ) {}
+
+    public record BulkDeleteDevicesRequest(
+        @NotEmpty @JsonProperty("device_uuids") List<String> deviceUuids
+    ) {}
+
+    public record DeleteCountResponse(
+        @JsonProperty("deleted_count") int deletedCount
+    ) {}
 }

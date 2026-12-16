@@ -6,10 +6,12 @@ import type {
   CreateEnrollmentTokenPayload,
   CreateUserPayload,
   DashboardSummary,
+  DeleteCountResponse,
   DeviceConfig,
   DeviceRecord,
   EmployeeRecord,
   EnrollmentTokenResponse,
+  EnrollmentTokenSummary,
   PageResponse,
   RecordingFilter,
   RecordingSummary,
@@ -339,6 +341,35 @@ class CcmsAdminApiClient {
     return this.request<DeviceConfig>(`/api/v1/devices/${encodeURIComponent(deviceUuid)}/config`, {
       method: 'PUT',
       body: JSON.stringify(config),
+    });
+  }
+
+  deleteDevice(deviceUuid: string): Promise<void> {
+    return this.request<void>(`/api/v1/devices/${encodeURIComponent(deviceUuid)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  bulkDeleteDevices(deviceUuids: string[]): Promise<DeleteCountResponse> {
+    return this.request<DeleteCountResponse>('/api/v1/devices/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ device_uuids: deviceUuids }),
+    });
+  }
+
+  listEnrollmentTokens(): Promise<EnrollmentTokenSummary[]> {
+    return this.request<EnrollmentTokenSummary[]>('/api/v1/devices/enrollment-tokens');
+  }
+
+  deleteEnrollmentToken(tokenId: string): Promise<void> {
+    return this.request<void>(`/api/v1/devices/enrollment-tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  deleteAllEnrollmentTokens(): Promise<DeleteCountResponse> {
+    return this.request<DeleteCountResponse>('/api/v1/devices/enrollment-tokens/delete-all', {
+      method: 'POST',
     });
   }
 

@@ -108,4 +108,47 @@ public class DeviceController {
         Integer ttl = req != null ? req.expiresInMinutes() : null;
         return deviceService.reissueTokenForDevice(deviceUuid, empId, ttl, principal.id());
     }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public void deleteDevice(
+        @PathVariable("id") String deviceUuid,
+        @AuthenticationPrincipal CcmsPrincipal principal
+    ) {
+        deviceService.deleteDevice(deviceUuid, principal.id());
+    }
+
+    @PostMapping("/bulk-delete")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public ApiDtos.DeleteCountResponse bulkDeleteDevices(
+        @AuthenticationPrincipal CcmsPrincipal principal,
+        @Valid @RequestBody ApiDtos.BulkDeleteDevicesRequest req
+    ) {
+        return deviceService.bulkDeleteDevices(req.deviceUuids(), principal.id());
+    }
+
+    @GetMapping("/enrollment-tokens")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN','MANAGER')")
+    public java.util.List<ApiDtos.EnrollmentTokenSummaryDto> listEnrollmentTokens() {
+        return deviceService.listEnrollmentTokens();
+    }
+
+    @DeleteMapping("/enrollment-tokens/{tokenId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public void deleteEnrollmentToken(
+        @PathVariable("tokenId") String tokenId,
+        @AuthenticationPrincipal CcmsPrincipal principal
+    ) {
+        deviceService.deleteEnrollmentToken(tokenId, principal.id());
+    }
+
+    @PostMapping("/enrollment-tokens/delete-all")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public ApiDtos.DeleteCountResponse deleteAllEnrollmentTokens(
+        @AuthenticationPrincipal CcmsPrincipal principal
+    ) {
+        return deviceService.deleteAllEnrollmentTokens(principal.id());
+    }
 }

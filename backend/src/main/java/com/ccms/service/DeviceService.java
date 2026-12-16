@@ -13,6 +13,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -23,6 +26,7 @@ public class DeviceService {
     private final DeviceConfigurationRepository configRepository;
     private final EmployeeRepository employeeRepository;
     private final UserRepository userRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final JwtService jwtService;
     private final AuthService authService;
     private final AuditService auditService;
@@ -34,6 +38,7 @@ public class DeviceService {
         DeviceConfigurationRepository configRepository,
         EmployeeRepository employeeRepository,
         UserRepository userRepository,
+        RefreshTokenRepository refreshTokenRepository,
         JwtService jwtService,
         AuthService authService,
         AuditService auditService
@@ -44,6 +49,7 @@ public class DeviceService {
         this.configRepository = configRepository;
         this.employeeRepository = employeeRepository;
         this.userRepository = userRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
         this.jwtService = jwtService;
         this.authService = authService;
         this.auditService = auditService;
@@ -329,5 +335,119 @@ public class DeviceService {
 
         auditService.log("USER", adminUserId, "DEVICE_CONFIG_UPDATED", "DEVICE_CONFIG", deviceUuid, null);
         return getConfigForDevice(deviceUuid);
+    }
+
+    @Transactional
+    public void deleteDevice(String deviceUuid, String adminUserId) {
+        DeviceEntity device = getDevice(deviceUuid);
+        String originalCode = device.getDeviceCode();
+        Instant now = Instant.now();
+
+        for (RefreshTokenEntity token : refreshTokenRepository.findByDeviceUuidAndRevokedAtIsNull(deviceUuid)) {
+            token.setRevokedAt(now);
+            refreshTokenRepository.save(token);
+        }
+
+        enrollmentRepository.deleteByDeviceCodeAndUsedAtUtcIsNull(originalCode);
+
+        String archivedCode = "DEL_" + deviceUuid.substring(0, Math.min(8, deviceUuid.length())) + "_" + originalCode;
+        device.setDeviceCode(archivedCode.length() > 64 ? archivedCode.substring(0, 64) : archivedCode);
+        device.setAssignedEmployeeId(null);
+        device.setDeviceStatus("DELETED");
+        device.setDeletedAt(now);
+        device.setUpdatedAt(now);
+        deviceRepository.save(device);
+
+        auditService.log(
+            "USER",
+            adminUserId,
+            "DEVICE_DELETED",
+            "DEVICE",
+            deviceUuid,
+            "{\"device_code\":\"" + originalCode + "\"}"
+        );
+    }
+
+    @Transactional
+    public ApiDtos.DeleteCountResponse bulkDeleteDevices(List<String> deviceUuids, String adminUserId) {
+        if (deviceUuids == null || deviceUuids.isEmpty()) {
+            return new ApiDtos.DeleteCountResponse(0);
+        }
+        int deleted = 0;
+        for (String rawId : deviceUuids) {
+            if (rawId == null || rawId.isBlank()) continue;
+            String id = rawId.trim();
+            if (deviceRepository.findByDeviceUuidAndDeletedAtIsNull(id).isPresent()) {
+                deleteDevice(id, adminUserId);
+                deleted++;
+            }
+        }
+        return new ApiDtos.DeleteCountResponse(deleted);
+    }
+
+    public List<ApiDtos.EnrollmentTokenSummaryDto> listEnrollmentTokens() {
+        List<DeviceEnrollmentEntity> tokens = enrollmentRepository.findAllByOrderByCreatedAtDesc();
+        Map<String, String> empNames = new HashMap<>();
+        employeeRepository.findAll().forEach(e -> {
+            if (e.getDeletedAt() == null) {
+                empNames.put(e.getId(), e.getFullName());
+            }
+        });
+        long nowMs = System.currentTimeMillis();
+        return tokens.stream().map(t -> {
+            String status;
+            if (t.getUsedAtUtc() != null) {
+                status = "USED";
+            } else if (t.getExpiresAtUtc() < nowMs) {
+                status = "EXPIRED";
+            } else {
+                status = "ACTIVE";
+            }
+            return new ApiDtos.EnrollmentTokenSummaryDto(
+                t.getId(),
+                t.getDeviceCode(),
+                t.getAssignedEmployeeId(),
+                t.getAssignedEmployeeId() != null ? empNames.get(t.getAssignedEmployeeId()) : null,
+                t.getExpiresAtUtc(),
+                t.getUsedAtUtc(),
+                t.getEnrolledDeviceUuid(),
+                status,
+                t.getCreatedAt() != null ? t.getCreatedAt().toString() : null
+            );
+        }).toList();
+    }
+
+    @Transactional
+    public void deleteEnrollmentToken(String enrollmentId, String adminUserId) {
+        DeviceEnrollmentEntity token = enrollmentRepository.findById(enrollmentId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Enrollment token not found"));
+        String code = token.getDeviceCode();
+        enrollmentRepository.delete(token);
+        auditService.log(
+            "USER",
+            adminUserId,
+            "ENROLLMENT_TOKEN_DELETED",
+            "DEVICE_ENROLLMENT",
+            enrollmentId,
+            "{\"device_code\":\"" + code + "\"}"
+        );
+    }
+
+    @Transactional
+    public ApiDtos.DeleteCountResponse deleteAllEnrollmentTokens(String adminUserId) {
+        List<DeviceEnrollmentEntity> all = enrollmentRepository.findAll();
+        int count = all.size();
+        if (count > 0) {
+            enrollmentRepository.deleteAll(all);
+        }
+        auditService.log(
+            "USER",
+            adminUserId,
+            "ENROLLMENT_TOKENS_DELETED_ALL",
+            "DEVICE_ENROLLMENT",
+            null,
+            "{\"deleted_count\":" + count + "}"
+        );
+        return new ApiDtos.DeleteCountResponse(count);
     }
 }

@@ -1,17 +1,37 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, RefreshCw, Smartphone, UserCog } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, KeyRound, RefreshCw, Smartphone, Trash2, UserCog } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
-import type { DeviceRecord, EnrollmentTokenResponse, UserSummary } from '../types';
+import type {
+  DeviceRecord,
+  EnrollmentTokenResponse,
+  EnrollmentTokenSummary,
+  UserSummary,
+} from '../types';
 
 interface Props {
   isAdmin: boolean;
 }
 
+function tokenBadgeClass(status: string): string {
+  switch (status) {
+    case 'ACTIVE':
+      return 'badge badge-green';
+    case 'USED':
+      return 'badge badge-cyan';
+    case 'EXPIRED':
+      return 'badge badge-amber';
+    default:
+      return 'badge badge-rose';
+  }
+}
+
 export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [users, setUsers] = useState<UserSummary[]>([]);
+  const [tokens, setTokens] = useState<EnrollmentTokenSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   // Enrollment token generator
   const [deviceCode, setDeviceCode] = useState('');
@@ -27,16 +47,31 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
   const [reassignTtl, setReassignTtl] = useState(60);
   const [reassignBusy, setReassignBusy] = useState(false);
 
+  // Multi-select & delete state
+  const [selectedDeviceUuids, setSelectedDeviceUuids] = useState<Set<string>>(new Set());
+  const [deletingBusy, setDeletingBusy] = useState(false);
+  const selectAllDevicesRef = useRef<HTMLInputElement | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [devPage, userList] = await Promise.all([
+      const [devPage, userList, tokenList] = await Promise.all([
         apiClient.listDevices(50),
         apiClient.listUsers(),
+        apiClient.listEnrollmentTokens(),
       ]);
       setDevices(devPage.content);
       setUsers(userList);
+      setTokens(tokenList);
+      setSelectedDeviceUuids((prev) => {
+        const visible = new Set(devPage.content.map((d) => d.deviceUuid));
+        const next = new Set<string>();
+        prev.forEach((id) => {
+          if (visible.has(id)) next.add(id);
+        });
+        return next;
+      });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load devices');
     } finally {
@@ -48,6 +83,35 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
     void load();
   }, [load]);
 
+  const allDevicesSelected = useMemo(
+    () => devices.length > 0 && devices.every((d) => selectedDeviceUuids.has(d.deviceUuid)),
+    [devices, selectedDeviceUuids]
+  );
+  const someDevicesSelected = selectedDeviceUuids.size > 0 && !allDevicesSelected;
+
+  useEffect(() => {
+    if (selectAllDevicesRef.current) {
+      selectAllDevicesRef.current.indeterminate = someDevicesSelected;
+    }
+  }, [someDevicesSelected]);
+
+  const toggleSelectDevice = (deviceUuid: string) => {
+    setSelectedDeviceUuids((prev) => {
+      const next = new Set(prev);
+      if (next.has(deviceUuid)) next.delete(deviceUuid);
+      else next.add(deviceUuid);
+      return next;
+    });
+  };
+
+  const toggleSelectAllDevices = () => {
+    if (allDevicesSelected) {
+      setSelectedDeviceUuids(new Set());
+    } else {
+      setSelectedDeviceUuids(new Set(devices.map((d) => d.deviceUuid)));
+    }
+  };
+
   const employeeNameById = (empId: string | null) => {
     if (!empId) return 'Unassigned';
     const match = users.find((u) => u.employee_id === empId);
@@ -57,6 +121,7 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
   const handleIssueToken = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setActionMsg(null);
     setIssuing(true);
     setCopied(false);
     try {
@@ -67,6 +132,7 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
       });
       setIssuedToken(res);
       setDeviceCode('');
+      await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to issue enrollment token');
     } finally {
@@ -81,6 +147,98 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update device status');
+    }
+  };
+
+  const handleDeleteDevice = async (dev: DeviceRecord) => {
+    if (
+      !window.confirm(
+        `Delete device ${dev.deviceCode} (${dev.manufacturer} ${dev.model})? This revokes its active tokens and removes any unused enrollment tokens for ${dev.deviceCode}.`
+      )
+    ) {
+      return;
+    }
+    setDeletingBusy(true);
+    setError(null);
+    setActionMsg(null);
+    try {
+      await apiClient.deleteDevice(dev.deviceUuid);
+      setActionMsg(`Deleted device ${dev.deviceCode} and revoked its tokens.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete device');
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
+
+  const handleBulkDeleteDevices = async () => {
+    const ids = Array.from(selectedDeviceUuids);
+    if (ids.length === 0 || deletingBusy) return;
+    if (
+      !window.confirm(
+        `Delete ${ids.length} selected device(s)? This revokes their access tokens and deletes their unused enrollment tokens.`
+      )
+    ) {
+      return;
+    }
+    setDeletingBusy(true);
+    setError(null);
+    setActionMsg(null);
+    try {
+      const res = await apiClient.bulkDeleteDevices(ids);
+      setSelectedDeviceUuids(new Set());
+      setActionMsg(`Deleted ${res.deleted_count} device(s) and revoked their tokens.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Bulk device delete failed');
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
+
+  const handleDeleteToken = async (tok: EnrollmentTokenSummary) => {
+    if (!window.confirm(`Delete enrollment token for ${tok.device_code}?`)) {
+      return;
+    }
+    setDeletingBusy(true);
+    setError(null);
+    setActionMsg(null);
+    try {
+      await apiClient.deleteEnrollmentToken(tok.id);
+      if (issuedToken?.enrollment_id === tok.id) {
+        setIssuedToken(null);
+      }
+      setActionMsg(`Deleted enrollment token for ${tok.device_code}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete enrollment token');
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
+
+  const handleDeleteAllTokens = async () => {
+    if (tokens.length === 0 || deletingBusy) return;
+    if (
+      !window.confirm(
+        `Delete all ${tokens.length} enrollment token(s)? Any unused tokens will immediately stop working.`
+      )
+    ) {
+      return;
+    }
+    setDeletingBusy(true);
+    setError(null);
+    setActionMsg(null);
+    try {
+      const res = await apiClient.deleteAllEnrollmentTokens();
+      setIssuedToken(null);
+      setActionMsg(`Deleted ${res.deleted_count} enrollment token(s).`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete all enrollment tokens');
+    } finally {
+      setDeletingBusy(false);
     }
   };
 
@@ -120,6 +278,7 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
       );
       setIssuedToken(res);
       setReassignDeviceTarget(null);
+      await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to re-issue device token');
     } finally {
@@ -164,10 +323,10 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
       <div className="card-header" style={{ marginBottom: 0 }}>
         <div>
           <h2 className="card-title" style={{ fontSize: 18 }}>
-            Enrolled Devices & One-Time Enrollment Tokens
+            Enrolled Devices &amp; One-Time Enrollment Tokens
           </h2>
           <div className="muted">
-            Issue single-use tokens for the Android agent app and monitor device sync health.
+            Issue single-use tokens, manage enrolled Android devices, and delete unused devices or tokens.
           </div>
         </div>
         <button className="btn" onClick={() => void load()} disabled={loading}>
@@ -177,6 +336,7 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
+      {actionMsg && <div className="alert alert-success">{actionMsg}</div>}
 
       {isAdmin && (
         <div className="card">
@@ -263,11 +423,49 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
         </div>
       )}
 
+      {isAdmin && selectedDeviceUuids.size > 0 && (
+        <div className="bulk-action-bar">
+          <strong style={{ fontSize: 13 }}>
+            {selectedDeviceUuids.size} device{selectedDeviceUuids.size === 1 ? '' : 's'} selected
+          </strong>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className="btn btn-sm"
+              disabled={deletingBusy}
+              onClick={() => setSelectedDeviceUuids(new Set())}
+            >
+              Clear Selection
+            </button>
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={deletingBusy}
+              onClick={() => void handleBulkDeleteDevices()}
+            >
+              <Trash2 size={13} />
+              {deletingBusy ? 'Deleting...' : `Delete Selected (${selectedDeviceUuids.size})`}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="card" style={{ padding: 0 }}>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
+                {isAdmin && (
+                  <th style={{ width: 40, textAlign: 'center' }}>
+                    <input
+                      ref={selectAllDevicesRef}
+                      type="checkbox"
+                      className="checkbox-input"
+                      aria-label="Select all devices"
+                      checked={allDevicesSelected}
+                      disabled={devices.length === 0 || deletingBusy}
+                      onChange={toggleSelectAllDevices}
+                    />
+                  </th>
+                )}
                 <th>Device</th>
                 <th>Assigned User</th>
                 <th>OS / App</th>
@@ -280,55 +478,172 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
             <tbody>
               {!loading && devices.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 7 : 6} style={{ textAlign: 'center', padding: 36 }} className="muted">
+                  <td colSpan={isAdmin ? 8 : 6} style={{ textAlign: 'center', padding: 36 }} className="muted">
                     <Smartphone size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />
                     No Android devices enrolled yet.
                   </td>
                 </tr>
               ) : (
-                devices.map((dev) => (
-                  <tr key={dev.deviceUuid}>
+                devices.map((dev) => {
+                  const isSelected = isAdmin && selectedDeviceUuids.has(dev.deviceUuid);
+                  return (
+                    <tr key={dev.deviceUuid} className={isSelected ? 'row-selected' : undefined}>
+                      {isAdmin && (
+                        <td style={{ textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            className="checkbox-input"
+                            aria-label={`Select device ${dev.deviceCode}`}
+                            checked={isSelected}
+                            disabled={deletingBusy}
+                            onChange={() => toggleSelectDevice(dev.deviceUuid)}
+                          />
+                        </td>
+                      )}
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{dev.deviceCode}</div>
+                        <div className="muted">
+                          {dev.manufacturer} {dev.model}
+                        </div>
+                      </td>
+                      <td>{employeeNameById(dev.assignedEmployeeId)}</td>
+                      <td>
+                        <div>Android {dev.androidVersion} (API {dev.apiLevel})</div>
+                        <div className="muted">Agent v{dev.appVersion}</div>
+                      </td>
+                      <td className="mono">{dev.recordingCapability}</td>
+                      <td className="muted">
+                        {dev.lastHeartbeatUtc
+                          ? new Date(dev.lastHeartbeatUtc).toLocaleString()
+                          : 'Never'}
+                      </td>
+                      <td>
+                        <span
+                          className={
+                            dev.deviceStatus === 'ACTIVE' ? 'badge badge-green' : 'badge badge-rose'
+                          }
+                        >
+                          {dev.deviceStatus}
+                        </span>
+                      </td>
+                      {isAdmin && (
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              className="btn btn-sm"
+                              title="Reassign user or re-issue one-time enrollment token for this device"
+                              onClick={() => openReassignModal(dev)}
+                            >
+                              <UserCog size={13} />
+                              Reassign / Token
+                            </button>
+                            <button className="btn btn-sm" onClick={() => void handleToggleStatus(dev)}>
+                              {dev.deviceStatus === 'ACTIVE' ? 'Suspend' : 'Activate'}
+                            </button>
+                            <button
+                              className="btn btn-danger btn-sm"
+                              disabled={deletingBusy}
+                              title={`Delete device ${dev.deviceCode} and revoke its tokens`}
+                              onClick={() => void handleDeleteDevice(dev)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Issued Enrollment Tokens Table */}
+      <div className="card" style={{ padding: 0 }}>
+        <div
+          className="card-header"
+          style={{ padding: '16px 20px', marginBottom: 0, borderBottom: '1px solid var(--border)' }}
+        >
+          <div>
+            <h3 className="card-title">
+              <KeyRound size={15} style={{ verticalAlign: 'middle', marginRight: 8 }} />
+              Issued Enrollment Tokens ({tokens.length})
+            </h3>
+            <div className="muted">
+              Manage active, used, or expired one-time enrollment tokens.
+            </div>
+          </div>
+          {isAdmin && tokens.length > 0 && (
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={deletingBusy}
+              onClick={() => void handleDeleteAllTokens()}
+            >
+              <Trash2 size={13} />
+              Delete All Tokens
+            </button>
+          )}
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Device Code</th>
+                <th>Assigned User</th>
+                <th>Status</th>
+                <th>Expires At</th>
+                <th>Used At</th>
+                {isAdmin && <th>Action</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {!loading && tokens.length === 0 ? (
+                <tr>
+                  <td colSpan={isAdmin ? 6 : 5} style={{ textAlign: 'center', padding: 28 }} className="muted">
+                    No enrollment tokens issued yet.
+                  </td>
+                </tr>
+              ) : (
+                tokens.map((tok) => (
+                  <tr key={tok.id}>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{dev.deviceCode}</div>
-                      <div className="muted">
-                        {dev.manufacturer} {dev.model}
+                      <div className="mono" style={{ fontWeight: 600 }}>
+                        {tok.device_code}
                       </div>
+                      {tok.enrolled_device_uuid && (
+                        <div className="muted mono">
+                          UUID: {tok.enrolled_device_uuid.slice(0, 8)}
+                        </div>
+                      )}
                     </td>
-                    <td>{employeeNameById(dev.assignedEmployeeId)}</td>
                     <td>
-                      <div>Android {dev.androidVersion} (API {dev.apiLevel})</div>
-                      <div className="muted">Agent v{dev.appVersion}</div>
+                      {tok.assigned_employee_name ||
+                        (tok.assigned_employee_id
+                          ? employeeNameById(tok.assigned_employee_id)
+                          : 'Unassigned')}
                     </td>
-                    <td className="mono">{dev.recordingCapability}</td>
+                    <td>
+                      <span className={tokenBadgeClass(tok.status)}>{tok.status}</span>
+                    </td>
                     <td className="muted">
-                      {dev.lastHeartbeatUtc
-                        ? new Date(dev.lastHeartbeatUtc).toLocaleString()
-                        : 'Never'}
+                      {new Date(tok.expires_at_utc).toLocaleString()}
                     </td>
-                    <td>
-                      <span
-                        className={
-                          dev.deviceStatus === 'ACTIVE' ? 'badge badge-green' : 'badge badge-rose'
-                        }
-                      >
-                        {dev.deviceStatus}
-                      </span>
+                    <td className="muted">
+                      {tok.used_at_utc ? new Date(tok.used_at_utc).toLocaleString() : '—'}
                     </td>
                     {isAdmin && (
                       <td>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <button
-                            className="btn btn-sm"
-                            title="Reassign user or re-issue one-time enrollment token for this device"
-                            onClick={() => openReassignModal(dev)}
-                          >
-                            <UserCog size={13} />
-                            Reassign / Token
-                          </button>
-                          <button className="btn btn-sm" onClick={() => void handleToggleStatus(dev)}>
-                            {dev.deviceStatus === 'ACTIVE' ? 'Suspend' : 'Activate'}
-                          </button>
-                        </div>
+                        <button
+                          className="btn btn-danger btn-sm"
+                          disabled={deletingBusy}
+                          title={`Delete enrollment token for ${tok.device_code}`}
+                          onClick={() => void handleDeleteToken(tok)}
+                        >
+                          <Trash2 size={13} />
+                          Delete
+                        </button>
                       </td>
                     )}
                   </tr>

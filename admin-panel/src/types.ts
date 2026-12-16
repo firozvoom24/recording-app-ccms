@@ -199,3 +199,19 @@ export interface BulkDeleteRecordingsResponse {
   failed_ids: string[];
 }
 
+export interface EnrollmentTokenSummary {
+  id: string;
+  device_code: string;
+  assigned_employee_id: string | null;
+  assigned_employee_name: string | null;
+  expires_at_utc: number;
+  used_at_utc: number | null;
+  enrolled_device_uuid: string | null;
+  status: 'ACTIVE' | 'USED' | 'EXPIRED' | string;
+  created_at: string | null;
+}
+
+export interface DeleteCountResponse {
+  deleted_count: number;
+}
+

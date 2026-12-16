@@ -50,4 +50,5 @@ public class DeviceEnrollmentEntity {
     public void setEnrolledDeviceUuid(String enrolledDeviceUuid) { this.enrolledDeviceUuid = enrolledDeviceUuid; }
     public String getCreatedByUserId() { return createdByUserId; }
     public void setCreatedByUserId(String createdByUserId) { this.createdByUserId = createdByUserId; }
+    public Instant getCreatedAt() { return createdAt; }
 }
