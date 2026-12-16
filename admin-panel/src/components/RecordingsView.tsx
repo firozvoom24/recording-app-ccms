@@ -110,7 +110,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [audioSilenceWarning, setAudioSilenceWarning] = useState(false);
   const [noiseReductionEnabled, setNoiseReductionEnabled] = useState(true);
   const [voiceBoostEnabled, setVoiceBoostEnabled] = useState(true);
-  const [boostPreset, setBoostPreset] = useState<VoiceBoostPreset>('normal');
+  const [boostPreset, setBoostPreset] = useState<VoiceBoostPreset>('strong');
   const [cleaningDownload, setCleaningDownload] = useState(false);
   const previousUrlRef = useRef<string | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
@@ -805,9 +805,9 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                   value={boostPreset}
                   onChange={(e) => setBoostPreset(e.target.value as VoiceBoostPreset)}
                 >
-                  <option value="normal">Clean Balanced</option>
-                  <option value="strong">Strong Caller Boost</option>
-                  <option value="max">Max Quiet Caller</option>
+                  <option value="normal">Clean Balanced (+20 dB)</option>
+                  <option value="strong">Two-Way Strong (+25 dB)</option>
+                  <option value="max">Max Quiet Receiver (+29 dB)</option>
                 </select>
               )}
               {audioUrl && (
@@ -820,7 +820,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
                       setCleaningDownload(true);
                       try {
                         const wav = await renderCleanedWavBlob(audioUrl, {
-                          noiseReduction: true,
+                          noiseReduction: noiseReductionEnabled,
                           voiceBoost: voiceBoostEnabled,
                           preset: boostPreset,
                         });
@@ -871,9 +871,17 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
               <strong>Digital silence detected (no voice in file):</strong> The phone captured 0 audio from the call. On that phone, open <strong>CCMS Agent → Settings</strong>, turn on <strong>Call Audio Helper</strong> &amp; <strong>Battery No Restrictions</strong>, and turn off any built-in Phone app Call Recording.
             </div>
           )}
-          {!audioSilenceWarning && activeRec.capability_state === 'MIC_FALLBACK' && (
+          {!audioSilenceWarning && !activeRec.audio_source_used.includes('VOICE_CALL') && (
             <div className="alert" style={{ borderColor: 'var(--border-strong)', background: 'rgba(56, 189, 248, 0.08)' }}>
-              <strong>Microphone Fallback Mode ({activeRec.audio_source_used}):</strong> Call Audio Helper was OFF on the phone during this call. Standard Android limits microphone-only capture to the caller voice unless <strong>CCMS Call Audio Helper</strong> is active (or <em>Max Quiet Caller</em> boost / phone speaker is used).
+              <strong>
+                {activeRec.capability_state === 'MIC_FALLBACK'
+                  ? `Microphone Fallback Mode (${activeRec.audio_source_used}):`
+                  : `OS Blocked Line Capture (${activeRec.audio_source_used}):`}
+              </strong>{' '}
+              {activeRec.capability_state === 'MIC_FALLBACK'
+                ? 'Call Audio Helper was OFF during this call, and standard Android restricts non-system apps to microphone-side audio (caller loud, receiver quiet earpiece bleed). '
+                : 'Android blocked direct VOICE_CALL line capture on this device, so audio was captured from the microphone (receiver voice is faint earpiece bleed unless speakerphone is used). '}
+              <strong>Two-Way Strong</strong> Voice Boost &amp; <strong>Clean WAV</strong> automatically lift the quiet receiver voice toward caller loudness.
             </div>
           )}
           {audioUrl && (

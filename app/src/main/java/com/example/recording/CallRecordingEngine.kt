@@ -340,9 +340,9 @@ class CallRecordingEngine(
             var recorder: MediaRecorder? = null
             try {
                 val bitRate = when {
-                    sampleRate >= 44_100 -> 64_000
-                    sampleRate >= 16_000 -> 48_000
-                    else -> 32_000
+                    sampleRate >= 44_100 -> 96_000
+                    sampleRate >= 16_000 -> 64_000
+                    else -> 48_000
                 }
                 recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     MediaRecorder(context)
