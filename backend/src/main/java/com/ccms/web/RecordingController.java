@@ -206,4 +206,12 @@ public class RecordingController {
     ) {
         return callRecordingService.bulkDeleteRecordings(req.recordingUuids(), principal);
     }
+
+    @PostMapping("/delete-all")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+    public ApiDtos.BulkDeleteRecordingsResponse deleteAllRecordings(
+        @AuthenticationPrincipal CcmsPrincipal principal
+    ) {
+        return callRecordingService.deleteAllRecordings(principal);
+    }
 }

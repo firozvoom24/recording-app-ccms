@@ -287,6 +287,12 @@ class CcmsAdminApiClient {
     }
   }
 
+  deleteAllRecordings(): Promise<BulkDeleteRecordingsResponse> {
+    return this.request<BulkDeleteRecordingsResponse>('/api/v1/recordings/delete-all', {
+      method: 'POST',
+    });
+  }
+
   listDevices(size = 50): Promise<PageResponse<DeviceRecord>> {
     return this.request<PageResponse<DeviceRecord>>(`/api/v1/devices?size=${size}`);
   }

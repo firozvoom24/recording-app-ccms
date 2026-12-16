@@ -79,7 +79,9 @@ class CcmsApplication : Application() {
             container.recordingEngine.cleanupStaleStagingFiles()
             container.encryptedAudioStorage.cleanupStaleUploadStaging()
             val device = container.database.deviceDao().getDevice()
-            if (device?.isEnrolled == true) {
+            val enrolled = device?.isEnrolled == true
+            com.example.telephony.CallHelperNotificationManager.setEnrolledState(this@CcmsApplication, enrolled)
+            if (enrolled) {
                 val config = container.database.configurationDao().getConfig()
                 container.syncScheduler.schedulePeriodicJobs(config)
                 container.syncScheduler.triggerImmediateHeartbeat()
@@ -113,13 +115,22 @@ class CcmsApplication : Application() {
             ).apply {
                 description = getString(R.string.notification_channel_sync_desc)
             }
+            val helperAlert = NotificationChannel(
+                CHANNEL_HELPER_ALERT,
+                getString(R.string.notification_channel_helper_alert),
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = getString(R.string.notification_channel_helper_alert_desc)
+            }
             nm.createNotificationChannel(monitoring)
             nm.createNotificationChannel(sync)
+            nm.createNotificationChannel(helperAlert)
         }
     }
 
     companion object {
         const val CHANNEL_MONITORING = "ccms_monitoring_channel"
         const val CHANNEL_SYNC = "ccms_sync_channel"
+        const val CHANNEL_HELPER_ALERT = "ccms_helper_alert_channel"
     }
 }

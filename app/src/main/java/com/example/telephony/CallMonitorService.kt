@@ -9,9 +9,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -31,6 +35,7 @@ class CallMonitorService : Service() {
     private var telephonyCallback: Any? = null
     @Suppress("DEPRECATION")
     private var legacyListener: PhoneStateListener? = null
+    private var accessibilityObserver: ContentObserver? = null
     @Volatile
     private var stoppedByUser = false
 
@@ -100,6 +105,8 @@ class CallMonitorService : Service() {
 
         _hasMicrophoneForegroundType.value = micFgsActive
         registerTelephonyObserver()
+        registerAccessibilityObserver()
+        CallHelperNotificationManager.syncNotification(this)
         _isRunning.value = true
         return START_STICKY
     }
@@ -175,7 +182,28 @@ class CallMonitorService : Service() {
         }
     }
 
+    private fun registerAccessibilityObserver() {
+        if (accessibilityObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                CallHelperNotificationManager.syncNotification(this@CallMonitorService)
+            }
+        }
+        accessibilityObserver = observer
+        runCatching {
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                false,
+                observer,
+            )
+        }
+    }
+
     private fun stopMonitoring() {
+        accessibilityObserver?.let { observer ->
+            runCatching { contentResolver.unregisterContentObserver(observer) }
+        }
+        accessibilityObserver = null
         val tm = telephonyManager
         if (tm != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

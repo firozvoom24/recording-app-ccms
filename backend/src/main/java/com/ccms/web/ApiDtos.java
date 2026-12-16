@@ -88,7 +88,10 @@ public final class ApiDtos {
         String status,
         @JsonProperty("device_status") String deviceStatus,
         @JsonProperty("server_time_utc") long serverTimeUtc,
-        @JsonProperty("config_version") String configVersion
+        @JsonProperty("config_version") String configVersion,
+        @JsonProperty("assigned_employee_id") String assignedEmployeeId,
+        @JsonProperty("assigned_employee_name") String assignedEmployeeName,
+        @JsonProperty("recording_eligible") boolean recordingEligible
     ) {}
 
     public record DeviceConfigDto(

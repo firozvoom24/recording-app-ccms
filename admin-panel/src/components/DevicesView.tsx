@@ -209,7 +209,7 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
               >
                 <option value="">Unassigned</option>
                 {users
-                  .filter((u) => u.employee_id)
+                  .filter((u) => u.active && u.employee_id)
                   .map((u) => (
                     <option key={u.employee_id!} value={u.employee_id!}>
                       {u.full_name} ({u.employee_code || u.email})
@@ -370,10 +370,10 @@ export const DevicesView: React.FC<Props> = ({ isAdmin }) => {
                 >
                   <option value="">Unassigned</option>
                   {users
-                    .filter((u) => u.employee_id)
+                    .filter((u) => u.employee_id && (u.active || u.employee_id === reassignDeviceTarget.assignedEmployeeId))
                     .map((u) => (
                       <option key={u.employee_id!} value={u.employee_id!}>
-                        {u.full_name} ({u.employee_code || u.email})
+                        {u.full_name} ({u.employee_code || u.email}){!u.active ? ' [Inactive]' : ''}
                       </option>
                     ))}
                 </select>

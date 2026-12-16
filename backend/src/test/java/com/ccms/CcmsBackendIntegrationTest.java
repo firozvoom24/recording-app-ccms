@@ -447,12 +447,46 @@ class CcmsBackendIntegrationTest {
         String reissuedDeviceJwt = objectMapper.readTree(reEnrollRes.getResponse().getContentAsString())
             .get("access_token").asText();
 
-        // Admin deletes worker user and can re-register the same email afterward
+        // Admin deletes worker user and can re-register the same email afterward.
         mockMvc.perform(delete("/api/v1/users/" + workerUserId)
                 .header("Authorization", "Bearer " + adminAccess))
             .andExpect(status().isNoContent());
 
-        mockMvc.perform(post("/api/v1/users")
+        // Unassigned device (its assigned worker was just deleted) must get recording_eligible=false and 403 on call/recording save
+        mockMvc.perform(post("/api/v1/devices/heartbeat")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                    "device_uuid", reissuedDeviceUuid,
+                    "battery_level", 90,
+                    "network_type", "WIFI",
+                    "available_storage_bytes", 12_000_000_000L,
+                    "app_version", "1.0.0",
+                    "android_version", "14",
+                    "recording_capability", "ACCESSIBILITY_ASSISTED",
+                    "pending_upload_count", 0,
+                    "timestamp_utc", System.currentTimeMillis()
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.recording_eligible").value(false));
+
+        mockMvc.perform(post("/api/v1/calls")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                    Map.entry("call_uuid", UUID.randomUUID().toString()),
+                    Map.entry("device_uuid", reissuedDeviceUuid),
+                    Map.entry("phone_number", "+919999999999"),
+                    Map.entry("direction", "OUTGOING"),
+                    Map.entry("call_state", "COMPLETED"),
+                    Map.entry("call_start_utc", now - 5_000),
+                    Map.entry("ring_duration_ms", 1_000),
+                    Map.entry("connected_duration_ms", 4_000),
+                    Map.entry("recording_status", "UPLOAD_PENDING")
+                ))))
+            .andExpect(status().isForbidden());
+
+        MvcResult rebornRes = mockMvc.perform(post("/api/v1/users")
                 .header("Authorization", "Bearer " + adminAccess)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(Map.of(
@@ -461,7 +495,20 @@ class CcmsBackendIntegrationTest {
                     "full_name", "Worker Reborn"
                 ))))
             .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.employee_id").isNotEmpty());
+            .andExpect(jsonPath("$.employee_id").isNotEmpty())
+            .andReturn();
+        String rebornUserId = objectMapper.readTree(rebornRes.getResponse().getContentAsString())
+            .get("id").asText();
+        String rebornEmpId = objectMapper.readTree(rebornRes.getResponse().getContentAsString())
+            .get("employee_id").asText();
+
+        // Reassign reissuedDeviceUuid to active rebornEmpId so subsequent upload tests succeed
+        mockMvc.perform(patch("/api/v1/devices/" + reissuedDeviceUuid + "/assign")
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("assigned_employee_id", rebornEmpId))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.assignedEmployeeId").value(rebornEmpId));
 
         // 14. Missing/expired bearer token on protected routes must return 401 (not 403)
         // so Android OkHttp Authenticator & Admin Panel auto-refresh fire cleanly.
@@ -639,5 +686,44 @@ class CcmsBackendIntegrationTest {
         mockMvc.perform(get("/api/v1/recordings/" + directRecUuid + "/play")
                 .header("Authorization", "Bearer " + adminAccess))
             .andExpect(status().isNotFound());
+
+        // 18. Deactivating a user hides their recordings from list & blocks new uploads from their device
+        mockMvc.perform(put("/api/v1/users/" + rebornUserId)
+                .header("Authorization", "Bearer " + adminAccess)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("active", false))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.active").value(false));
+
+        mockMvc.perform(post("/api/v1/calls")
+                .header("Authorization", "Bearer " + reissuedDeviceJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                    Map.entry("call_uuid", UUID.randomUUID().toString()),
+                    Map.entry("device_uuid", reissuedDeviceUuid),
+                    Map.entry("phone_number", "+919888888888"),
+                    Map.entry("direction", "OUTGOING"),
+                    Map.entry("call_state", "COMPLETED"),
+                    Map.entry("call_start_utc", now - 3_000),
+                    Map.entry("ring_duration_ms", 1_000),
+                    Map.entry("connected_duration_ms", 2_000),
+                    Map.entry("recording_status", "UPLOAD_PENDING")
+                ))))
+            .andExpect(status().isForbidden());
+
+        // 19. Delete All recordings: MANAGER forbidden, ADMIN deletes remaining non-legal-hold recordings
+        mockMvc.perform(post("/api/v1/recordings/delete-all")
+                .header("Authorization", "Bearer " + mgrAccess))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/recordings/delete-all")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.deleted_count").value(1));
+
+        mockMvc.perform(get("/api/v1/recordings")
+                .header("Authorization", "Bearer " + adminAccess))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.totalElements").value(0));
     }
 }

@@ -103,6 +103,7 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshDiagnostics() {
         _compatibilityReport.value = repository.inspectCompatibility()
         _healthSnapshot.value = repository.collectHealthSnapshot()
+        com.example.telephony.CallHelperNotificationManager.syncNotification(getApplication())
     }
 
     fun clearFeedback() {
@@ -148,6 +149,7 @@ class CcmsViewModel(application: Application) : AndroidViewModel(application) {
         val report = repository.inspectCompatibility()
         _compatibilityReport.value = report
         val cfg = configState.value
+        com.example.telephony.CallHelperNotificationManager.setEnrolledState(getApplication(), true)
         syncScheduler.schedulePeriodicJobs(cfg)
 
         val phoneStateGranted = report.permissions.firstOrNull {

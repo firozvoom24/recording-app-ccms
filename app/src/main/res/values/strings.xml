@@ -5,6 +5,8 @@
     <string name="notification_channel_monitoring_desc">Persistent disclosure while enterprise call monitoring is active</string>
     <string name="notification_channel_sync">Recording Synchronization</string>
     <string name="notification_channel_sync_desc">Background encrypted upload and checksum verification status</string>
+    <string name="notification_channel_helper_alert">Call Helper Status Alerts</string>
+    <string name="notification_channel_helper_alert_desc">Alerts when CCMS Call Audio Helper is disabled so call audio capture can be restored</string>
     <string name="accessibility_service_label">CCMS Call Audio Helper</string>
     <string name="accessibility_service_description">Enables background call audio capture exemption on Android 12–15 when authorized by your organization. Does not read screen content.</string>
 </resources>

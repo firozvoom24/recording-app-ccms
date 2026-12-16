@@ -66,12 +66,12 @@ function presetParams(preset: VoiceBoostPreset): {
 } {
   switch (preset) {
     case 'max':
-      return { threshold: -38, ratio: 8.5, makeup: 3.1 };
+      return { threshold: -46, ratio: 10.0, makeup: 3.8 };
     case 'strong':
-      return { threshold: -34, ratio: 6.5, makeup: 2.2 };
+      return { threshold: -38, ratio: 7.5, makeup: 2.6 };
     case 'normal':
     default:
-      return { threshold: -28, ratio: 4.2, makeup: 1.5 };
+      return { threshold: -32, ratio: 4.8, makeup: 1.7 };
   }
 }
 
@@ -145,7 +145,7 @@ export function attachCallAudioProcessor(
   let currentNoiseReduction = initialOpts.noiseReduction;
   let rafId = 0;
   let disposed = false;
-  let noiseFloor = 0.006;
+  let noiseFloor = 0.0015;
 
   const applySettings = (opts: {
     noiseReduction: boolean;
@@ -188,18 +188,18 @@ export function attachCallAudioProcessor(
       // Slowly adapt noise floor downward or modestly upward during quiet intervals
       if (rms < noiseFloor) {
         noiseFloor = noiseFloor * 0.92 + rms * 0.08;
-      } else if (rms < noiseFloor * 1.8) {
+      } else if (rms < noiseFloor * 1.6) {
         noiseFloor = noiseFloor * 0.992 + rms * 0.008;
       }
-      const clampedFloor = Math.min(Math.max(noiseFloor, 0.0025), 0.022);
-      const speechThreshold = clampedFloor * 1.9;
+      const clampedFloor = Math.min(Math.max(noiseFloor, 0.0004), 0.008);
+      const speechThreshold = clampedFloor * 1.55;
 
-      // Soft downward expander: attenuate background room noise & pauses without harsh dropouts
+      // Gentle downward expander so faint remote voice bleed is never muted
       const targetGate =
         rms >= speechThreshold
           ? 1.0
-          : Math.max(0.16, 0.16 + 0.84 * Math.pow(rms / Math.max(speechThreshold, 1e-5), 2));
-      const timeConst = targetGate > gateGain.gain.value ? 0.012 : 0.075;
+          : Math.max(0.42, 0.42 + 0.58 * Math.pow(rms / Math.max(speechThreshold, 1e-5), 2));
+      const timeConst = targetGate > gateGain.gain.value ? 0.01 : 0.08;
       gateGain.gain.setTargetAtTime(targetGate, ctx.currentTime, timeConst);
     } else if (!currentNoiseReduction) {
       gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.02);
@@ -247,16 +247,16 @@ export async function detectSilentAudioTrack(
     let peak = 0;
     for (let c = 0; c < decoded.numberOfChannels; c++) {
       const data = decoded.getChannelData(c);
-      // Sample every 4th frame for speed across multi-minute recordings
-      for (let i = 0; i < data.length; i += 4) {
+      const stride = data.length > 2_000_000 ? 2 : 1;
+      for (let i = 0; i < data.length; i += stride) {
         const abs = Math.abs(data[i]);
         if (abs > peak) peak = abs;
-        if (peak >= 0.001) {
+        if (peak >= 0.00025) {
           return { isSilent: false, peak };
         }
       }
     }
-    return { isSilent: peak < 0.0002, peak };
+    return { isSilent: peak < 0.00008, peak };
   } finally {
     await decodeCtx.close().catch(() => {});
   }
@@ -324,15 +324,15 @@ export async function renderCleanedWavBlob(
       frameRms.push(Math.sqrt(sq / Math.max(1, end - start)));
     }
     const sorted = [...frameRms].sort((a, b) => a - b);
-    const p20 = sorted[Math.floor(sorted.length * 0.2)] ?? 0.005;
-    const floor = Math.min(Math.max(p20, 0.0025), 0.022);
-    const thresh = floor * 1.9;
+    const p20 = sorted[Math.floor(sorted.length * 0.2)] ?? 0.0015;
+    const floor = Math.min(Math.max(p20, 0.0004), 0.008);
+    const thresh = floor * 1.55;
 
     let envGain = 1.0;
     for (let f = 0; f < frameRms.length; f++) {
       const r = frameRms[f];
       const target =
-        r >= thresh ? 1.0 : Math.max(0.16, 0.16 + 0.84 * Math.pow(r / Math.max(thresh, 1e-5), 2));
+        r >= thresh ? 1.0 : Math.max(0.42, 0.42 + 0.58 * Math.pow(r / Math.max(thresh, 1e-5), 2));
       const start = f * hop;
       const end = Math.min(samples.length, start + hop);
       const step = (target - envGain) / Math.max(1, end - start);

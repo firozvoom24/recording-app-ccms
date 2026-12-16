@@ -122,11 +122,14 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   const [diagData, setDiagData] = useState<StorageDiagnostics | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
 
-  // Multi-select & bulk delete state (Admin only)
+  // Multi-select, bulk delete & delete-all state (Admin only)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
   const [bulkResult, setBulkResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
+  const latestPlayUuidRef = useRef<string | null>(null);
 
   const closeWebAudio = useCallback(() => {
     const cur = processorRef.current;
@@ -173,6 +176,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
   }, [boostPreset, noiseReductionEnabled, voiceBoostEnabled]);
 
   const cleanupAudioUrl = useCallback(() => {
+    latestPlayUuidRef.current = null;
     closeWebAudio();
     if (previousUrlRef.current) {
       URL.revokeObjectURL(previousUrlRef.current);
@@ -258,7 +262,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
 
   const userFilterOptions = useMemo(() => {
     return users
-      .filter((u) => u.employee_id)
+      .filter((u) => u.active && u.employee_id)
       .map((u) => ({
         employeeId: u.employee_id!,
         label: `${u.full_name} (${u.employee_code || u.email})`,
@@ -315,26 +319,35 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
 
   const handlePlay = async (rec: RecordingSummary) => {
     cleanupAudioUrl();
+    const targetUuid = rec.recording_uuid;
+    latestPlayUuidRef.current = targetUuid;
     setActiveRec(rec);
     setAudioError(null);
     setAudioSilenceWarning(false);
     setAudioLoading(true);
     try {
-      const blob = await apiClient.fetchRecordingAudioBlob(rec.recording_uuid);
+      const blob = await apiClient.fetchRecordingAudioBlob(targetUuid);
+      if (latestPlayUuidRef.current !== targetUuid) {
+        return;
+      }
       const url = URL.createObjectURL(blob);
       previousUrlRef.current = url;
       setAudioUrl(url);
       void detectSilentAudioTrack(url)
         .then((res) => {
-          if (res.isSilent) {
+          if (latestPlayUuidRef.current === targetUuid && res.isSilent) {
             setAudioSilenceWarning(true);
           }
         })
         .catch(() => {});
     } catch (err) {
-      setAudioError(err instanceof ApiError ? err.message : 'Failed to stream recording');
+      if (latestPlayUuidRef.current === targetUuid) {
+        setAudioError(err instanceof ApiError ? err.message : 'Failed to stream recording');
+      }
     } finally {
-      setAudioLoading(false);
+      if (latestPlayUuidRef.current === targetUuid) {
+        setAudioLoading(false);
+      }
     }
   };
 
@@ -421,6 +434,48 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
     }
   };
 
+  const handleDeleteAll = async () => {
+    if (deletingAll) return;
+    setDeletingAll(true);
+    setError(null);
+    setBulkResult(null);
+    try {
+      const res = await apiClient.deleteAllRecordings();
+      const retainedIds = new Set<string>([
+        ...(res.skipped_legal_hold || []),
+        ...(res.failed_ids || []),
+      ]);
+      if (activeRec && !retainedIds.has(activeRec.recording_uuid)) {
+        cleanupAudioUrl();
+        setActiveRec(null);
+      }
+      setSelectedIds(new Set());
+      setDeleteAllOpen(false);
+
+      const parts: string[] = [`Deleted ${res.deleted_count} recording(s)`];
+      if (res.skipped_legal_hold.length > 0) {
+        parts.push(`${res.skipped_legal_hold.length} kept (Legal Hold)`);
+      }
+      if (res.failed_ids.length > 0) {
+        parts.push(`${res.failed_ids.length} failed`);
+      }
+      setBulkResult({
+        type: res.failed_ids.length > 0 && res.deleted_count === 0 ? 'error' : 'success',
+        text: parts.join(' · ') + '.',
+      });
+
+      if (page !== 0) {
+        setPage(0);
+      } else {
+        await loadRecordings(0);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Delete all recordings failed');
+    } finally {
+      setDeletingAll(false);
+    }
+  };
+
   const resetFilters = () => {
     setSelectedUserEmployeeId('');
     setSelectedDeviceUuid('');
@@ -489,6 +544,17 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
             <RefreshCw size={14} />
             Refresh
           </button>
+          {isAdmin && (
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={deletingAll || bulkDeleting || totalElements === 0}
+              onClick={() => setDeleteAllOpen(true)}
+              title="Delete all recordings not under Legal Hold"
+            >
+              <Trash2 size={14} />
+              Delete All
+            </button>
+          )}
         </div>
       </div>
 
@@ -803,6 +869,11 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
           {audioSilenceWarning && (
             <div className="alert" style={{ borderColor: 'var(--warning)', background: 'rgba(245, 158, 11, 0.12)' }}>
               <strong>Digital silence detected (no voice in file):</strong> The phone captured 0 audio from the call. On that phone, open <strong>CCMS Agent → Settings</strong>, turn on <strong>Call Audio Helper</strong> &amp; <strong>Battery No Restrictions</strong>, and turn off any built-in Phone app Call Recording.
+            </div>
+          )}
+          {!audioSilenceWarning && activeRec.capability_state === 'MIC_FALLBACK' && (
+            <div className="alert" style={{ borderColor: 'var(--border-strong)', background: 'rgba(56, 189, 248, 0.08)' }}>
+              <strong>Microphone Fallback Mode ({activeRec.audio_source_used}):</strong> Call Audio Helper was OFF on the phone during this call. Standard Android limits microphone-only capture to the caller voice unless <strong>CCMS Call Audio Helper</strong> is active (or <em>Max Quiet Caller</em> boost / phone speaker is used).
             </div>
           )}
           {audioUrl && (
@@ -1120,6 +1191,49 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
           </div>
         </div>
       </div>
+
+      {deleteAllOpen && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title" style={{ fontSize: 17, color: 'var(--rose)' }}>
+                Delete All Recordings?
+              </h3>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={deletingAll}
+                onClick={() => setDeleteAllOpen(false)}
+              >
+                <X size={13} />
+                Close
+              </button>
+            </div>
+            <div style={{ fontSize: 13, lineHeight: 1.5 }}>
+              This will permanently delete <strong>all stored call recordings</strong> and their audio files across the organization ({totalElements} matching current view). Recordings protected by <strong>Legal Hold</strong> will be skipped automatically.
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={deletingAll}
+                onClick={() => setDeleteAllOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={deletingAll}
+                onClick={() => void handleDeleteAll()}
+              >
+                <Trash2 size={14} />
+                {deletingAll ? 'Deleting All...' : 'Yes, Delete All Recordings'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

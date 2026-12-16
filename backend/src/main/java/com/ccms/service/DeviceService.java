@@ -22,6 +22,7 @@ public class DeviceService {
     private final DeviceHeartbeatRepository heartbeatRepository;
     private final DeviceConfigurationRepository configRepository;
     private final EmployeeRepository employeeRepository;
+    private final UserRepository userRepository;
     private final JwtService jwtService;
     private final AuthService authService;
     private final AuditService auditService;
@@ -32,6 +33,7 @@ public class DeviceService {
         DeviceHeartbeatRepository heartbeatRepository,
         DeviceConfigurationRepository configRepository,
         EmployeeRepository employeeRepository,
+        UserRepository userRepository,
         JwtService jwtService,
         AuthService authService,
         AuditService auditService
@@ -41,6 +43,7 @@ public class DeviceService {
         this.heartbeatRepository = heartbeatRepository;
         this.configRepository = configRepository;
         this.employeeRepository = employeeRepository;
+        this.userRepository = userRepository;
         this.jwtService = jwtService;
         this.authService = authService;
         this.auditService = auditService;
@@ -179,13 +182,48 @@ public class DeviceService {
         heartbeatRepository.save(hb);
 
         ApiDtos.DeviceConfigDto cfg = getConfigForDevice(device.getDeviceUuid());
-        return new ApiDtos.DeviceHeartbeatResponse("OK", device.getDeviceStatus(), nowMs, cfg.configVersion());
+        EmployeeEntity activeEmployee = resolveActiveAssignedEmployee(device);
+        boolean eligible = activeEmployee != null && "ACTIVE".equalsIgnoreCase(device.getDeviceStatus());
+        return new ApiDtos.DeviceHeartbeatResponse(
+            "OK",
+            device.getDeviceStatus(),
+            nowMs,
+            cfg.configVersion(),
+            activeEmployee != null ? activeEmployee.getId() : null,
+            activeEmployee != null ? activeEmployee.getFullName() : null,
+            eligible
+        );
+    }
+
+    public EmployeeEntity resolveActiveAssignedEmployee(DeviceEntity device) {
+        if (device == null || device.getDeletedAt() != null) {
+            return null;
+        }
+        String empId = device.getAssignedEmployeeId();
+        if (empId == null || empId.isBlank()) {
+            return null;
+        }
+        EmployeeEntity emp = employeeRepository.findByIdAndDeletedAtIsNull(empId).orElse(null);
+        if (emp == null || !"ACTIVE".equalsIgnoreCase(emp.getStatus())) {
+            return null;
+        }
+        if (emp.getUserId() != null && !emp.getUserId().isBlank()) {
+            UserEntity user = userRepository.findById(emp.getUserId()).orElse(null);
+            if (user == null || user.getDeletedAt() != null || !user.isActive()) {
+                return null;
+            }
+        }
+        return emp;
     }
 
     public ApiDtos.DeviceConfigDto getConfigForDevice(String deviceUuid) {
         DeviceConfigurationEntity cfg = configRepository.findByDeviceUuid(deviceUuid)
             .or(() -> configRepository.findByDeviceUuidIsNull())
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Default config missing"));
+        DeviceEntity device = deviceRepository.findByDeviceUuidAndDeletedAtIsNull(deviceUuid).orElse(null);
+        boolean eligible = device != null
+            && "ACTIVE".equalsIgnoreCase(device.getDeviceStatus())
+            && resolveActiveAssignedEmployee(device) != null;
         return new ApiDtos.DeviceConfigDto(
             cfg.getSyncIntervalMinutes(),
             cfg.getRecordingEligibilityPolicy(),
@@ -193,7 +231,7 @@ public class DeviceService {
             cfg.getLocalRetentionDays(),
             cfg.isWifiOnlyUpload(),
             cfg.isRequireChargingForUpload(),
-            cfg.isDeviceActive(),
+            cfg.isDeviceActive() && eligible,
             cfg.isLegalHoldActive(),
             cfg.isCallerNoticeRequired(),
             cfg.getConfigVersion()

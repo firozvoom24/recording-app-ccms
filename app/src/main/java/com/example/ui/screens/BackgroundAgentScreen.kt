@@ -63,6 +63,7 @@ fun BackgroundAgentScreen(
     monitoringRunning: Boolean,
     latestSyncError: String?,
     latestRecordingFailure: String? = null,
+    deviceActive: Boolean = true,
     diagnosticReport: String?,
     feedback: ActionFeedback,
     onDismissFeedback: () -> Unit,
@@ -135,24 +136,45 @@ fun BackgroundAgentScreen(
                                     style = MaterialTheme.typography.titleLarge,
                                 )
                                 Text(
-                                    text = device?.assignedEmployeeName ?: device?.deviceCode ?: "Activated",
+                                    text = when {
+                                        !device?.assignedEmployeeName.isNullOrBlank() -> device?.assignedEmployeeName!!
+                                        device?.isEnrolled == true && device.assignedEmployeeId.isNullOrBlank() ->
+                                            "${device.deviceCode} · Unassigned Device"
+                                        else -> device?.deviceCode ?: "Activated"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
+                        val isUnassignedOrInactive = device?.isEnrolled == true && (
+                            device.assignedEmployeeId.isNullOrBlank() ||
+                                !device.deviceStatus.equals("ACTIVE", ignoreCase = true) ||
+                                !deviceActive
+                            )
                         StatusPill(
-                            label = if (monitoringRunning && coreGranted) "ACTIVE" else if (coreGranted) "READY" else "ACTION",
-                            color = if (coreGranted) StatusVerifiedEmerald else StatusWarningAmber,
+                            label = when {
+                                isUnassignedOrInactive -> "INACTIVE"
+                                monitoringRunning && coreGranted -> "ACTIVE"
+                                coreGranted -> "READY"
+                                else -> "ACTION"
+                            },
+                            color = if (coreGranted && !isUnassignedOrInactive) StatusVerifiedEmerald else StatusWarningAmber,
                         )
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
                     KeyValueRow(
                         "Call Recording",
-                        if (!coreGranted) "Waiting for Phone & Mic permission"
-                        else if (monitoringRunning) "Active (Automatic)"
-                        else "Ready (Starts on Call)",
+                        when {
+                            device?.isEnrolled == true && device.assignedEmployeeId.isNullOrBlank() ->
+                                "Disabled (Unassigned Device)"
+                            device?.isEnrolled == true && (!device.deviceStatus.equals("ACTIVE", ignoreCase = true) || !deviceActive) ->
+                                "Disabled (Inactive User/Device)"
+                            !coreGranted -> "Waiting for Phone & Mic permission"
+                            monitoringRunning -> "Active (Automatic)"
+                            else -> "Ready (Starts on Call)"
+                        },
                     )
                     KeyValueRow("Calls Recorded", metrics.totalCalls.toString())
                     KeyValueRow(
@@ -160,6 +182,24 @@ fun BackgroundAgentScreen(
                         if (metrics.pendingUploads == 0) "All synced" else "${metrics.pendingUploads} waiting",
                     )
                     KeyValueRow("Last Sync", formatUtcTimestamp(device?.lastSyncUtc), monospace = true)
+
+                    if (device?.isEnrolled == true && (device.assignedEmployeeId.isNullOrBlank() || !device.deviceStatus.equals("ACTIVE", ignoreCase = true) || !deviceActive)) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = StatusWarningAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, StatusWarningAmber.copy(alpha = 0.6f)),
+                        ) {
+                            Text(
+                                text = if (device.assignedEmployeeId.isNullOrBlank()) {
+                                    "This device is currently Unassigned. Only assigned and active users can save call recordings. Ask an admin to assign an active user in the Admin Panel, then tap Sync Now."
+                                } else {
+                                    "Your assigned user or device account is currently Inactive. Recordings are paused until reactivated by an admin."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
 
                     if (!latestRecordingFailure.isNullOrBlank() || (coreGranted && needsVoiceCaptureSetup)) {
                         Surface(

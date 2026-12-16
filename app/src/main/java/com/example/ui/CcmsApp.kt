@@ -30,6 +30,7 @@ fun CcmsApp(
 ) {
     val navController = rememberNavController()
     val device by viewModel.deviceState.collectAsStateWithLifecycle()
+    val config by viewModel.configState.collectAsStateWithLifecycle()
     val metrics by viewModel.metricsState.collectAsStateWithLifecycle()
     val compatibility by viewModel.compatibilityReport.collectAsStateWithLifecycle()
     val monitoringRunning by viewModel.monitoringRunning.collectAsStateWithLifecycle()
@@ -102,6 +103,7 @@ fun CcmsApp(
                         monitoringRunning = monitoringRunning,
                         latestSyncError = latestSyncError,
                         latestRecordingFailure = latestRecordingFailure,
+                        deviceActive = config?.deviceActive ?: true,
                         diagnosticReport = diagnosticReport,
                         feedback = feedback,
                         onDismissFeedback = viewModel::clearFeedback,

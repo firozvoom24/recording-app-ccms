@@ -61,18 +61,20 @@ class HeartbeatWorker(
         val container = (applicationContext as CcmsApplication).container
         val repo = container.repository
         val device = container.database.deviceDao().getDevice()
-        if (device?.isEnrolled == true &&
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                applicationContext,
-                android.Manifest.permission.READ_PHONE_STATE,
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
-            !com.example.telephony.CallMonitorService.isRunning.value
-        ) {
-            runCatching {
-                com.example.telephony.PhoneStateReceiver.startMonitoringServiceIfPermitted(
+        if (device?.isEnrolled == true) {
+            com.example.telephony.CallHelperNotificationManager.setEnrolledState(applicationContext, true)
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext,
-                    callActive = false,
-                )
+                    android.Manifest.permission.READ_PHONE_STATE,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                !com.example.telephony.CallMonitorService.isRunning.value
+            ) {
+                runCatching {
+                    com.example.telephony.PhoneStateReceiver.startMonitoringServiceIfPermitted(
+                        applicationContext,
+                        callActive = false,
+                    )
+                }
             }
         }
         val hb = repo.sendHeartbeat()

@@ -60,6 +60,9 @@ data class DeviceHeartbeatResponse(
     @Json(name = "device_status") val deviceStatus: String = "ACTIVE",
     @Json(name = "server_time_utc") val serverTimeUtc: Long? = null,
     @Json(name = "config_version") val configVersion: String? = null,
+    @Json(name = "assigned_employee_id") val assignedEmployeeId: String? = null,
+    @Json(name = "assigned_employee_name") val assignedEmployeeName: String? = null,
+    @Json(name = "recording_eligible") val recordingEligible: Boolean? = null,
 )
 
 @JsonClass(generateAdapter = true)

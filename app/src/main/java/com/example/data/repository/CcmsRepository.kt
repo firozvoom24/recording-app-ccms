@@ -296,6 +296,23 @@ class CcmsRepository(
         val now = System.currentTimeMillis()
         val yearMonth = formatYearMonth(outcome.callStartUtc)
 
+        val assignedAndActive = device.isEnrolled &&
+            !device.assignedEmployeeId.isNullOrBlank() &&
+            device.deviceStatus.equals("ACTIVE", ignoreCase = true) &&
+            (config?.deviceActive != false)
+        if (!assignedAndActive) {
+            if (recordingStopResult is RecordingStopResult.Completed) {
+                encryptedAudioStorage.deleteEncryptedFile(recordingStopResult.storedAudio.encryptedFile.absolutePath)
+            }
+            logAudit(
+                eventType = "CALL_SKIPPED_UNASSIGNED_OR_INACTIVE",
+                actor = "TELEPHONY_MONITOR",
+                subjectUuid = outcome.callUuid,
+                details = "Skipped saving call/recording: enrolled=${device.isEnrolled} assigned=${device.assignedEmployeeId ?: "none"} status=${device.deviceStatus}",
+            )
+            return
+        }
+
         val isConnectedCall = outcome.finalState == CallState.COMPLETED && outcome.connectedDurationMs > 0L
 
         val recordingEntity: RecordingEntity?
@@ -492,17 +509,27 @@ class CcmsRepository(
                     timestampUtc = now,
                 ),
             )
-            deviceDao.upsertDevice(
-                device.copy(
-                    lastHeartbeatUtc = now,
-                    deviceStatus = response.deviceStatus,
-                ),
+            val hasAssignmentUpdate = response.recordingEligible != null
+            val updatedDevice = device.copy(
+                lastHeartbeatUtc = now,
+                deviceStatus = response.deviceStatus,
+                assignedEmployeeId = if (hasAssignmentUpdate) response.assignedEmployeeId else device.assignedEmployeeId,
+                assignedEmployeeName = if (hasAssignmentUpdate) response.assignedEmployeeName else device.assignedEmployeeName,
             )
+            deviceDao.upsertDevice(updatedDevice)
+            if (response.recordingEligible != null) {
+                configDao.getConfig()?.let { existingCfg ->
+                    val newActive = response.recordingEligible && response.deviceStatus.equals("ACTIVE", ignoreCase = true)
+                    if (existingCfg.deviceActive != newActive) {
+                        configDao.upsertConfig(existingCfg.copy(deviceActive = newActive, updatedAtUtc = now))
+                    }
+                }
+            }
             logAudit(
                 eventType = "HEARTBEAT_SENT",
                 actor = "HEARTBEAT_WORKER",
                 subjectUuid = device.deviceUuid,
-                details = "status=${response.deviceStatus} battery=${health.batteryPercent}% net=${health.networkType}",
+                details = "status=${response.deviceStatus} eligible=${response.recordingEligible ?: true} battery=${health.batteryPercent}% net=${health.networkType}",
             )
             Result.success(Unit)
         } catch (ex: Exception) {
@@ -599,21 +626,34 @@ class CcmsRepository(
                 )
                 syncedCount++
             } else {
-                val errMsg = stepResult.exceptionOrNull()?.let { ex ->
+                val failureEx = stepResult.exceptionOrNull()
+                val errMsg = failureEx?.let { ex ->
                     if (ex is Exception) formatReadableNetworkError(ex) else ex.message
                 } ?: "Unknown sync failure"
+                val httpCode = (failureEx as? HttpException ?: failureEx?.cause as? HttpException)?.code()
                 lastErrMsg = errMsg
                 failedCount++
                 val nextRetries = item.retryCount + 1
-                val backoffMs = (30_000L shl nextRetries.coerceAtMost(6)).coerceAtMost(3_600_000L)
-                syncQueueDao.updateStatus(
-                    queueId = item.queueId,
-                    status = SyncStatus.RETRY_SCHEDULED.name,
-                    retryCount = nextRetries,
-                    nextRetryUtc = System.currentTimeMillis() + backoffMs,
-                    lastError = errMsg,
-                    updatedAtUtc = System.currentTimeMillis(),
-                )
+                if (httpCode == 403) {
+                    syncQueueDao.updateStatus(
+                        queueId = item.queueId,
+                        status = SyncStatus.FAILED.name,
+                        retryCount = nextRetries,
+                        nextRetryUtc = System.currentTimeMillis(),
+                        lastError = errMsg,
+                        updatedAtUtc = System.currentTimeMillis(),
+                    )
+                } else {
+                    val backoffMs = (30_000L shl nextRetries.coerceAtMost(6)).coerceAtMost(3_600_000L)
+                    syncQueueDao.updateStatus(
+                        queueId = item.queueId,
+                        status = SyncStatus.RETRY_SCHEDULED.name,
+                        retryCount = nextRetries,
+                        nextRetryUtc = System.currentTimeMillis() + backoffMs,
+                        lastError = errMsg,
+                        updatedAtUtc = System.currentTimeMillis(),
+                    )
+                }
             }
         }
 

@@ -37,7 +37,9 @@ class PhoneStateReceiver : BroadcastReceiver() {
                         )
                         val device = app.container.repository.deviceFlow.firstOrNull()
                         val config = app.container.repository.configFlow.firstOrNull()
-                        if (device?.isEnrolled == true) {
+                        val enrolled = device?.isEnrolled == true
+                        CallHelperNotificationManager.setEnrolledState(context, enrolled)
+                        if (enrolled) {
                             app.container.syncScheduler.schedulePeriodicJobs(config)
                             if (hasReadPhoneState(context)) {
                                 runCatching { startMonitoringServiceIfPermitted(context) }
@@ -97,6 +99,7 @@ class PhoneStateReceiver : BroadcastReceiver() {
 
                             TelephonyManager.EXTRA_STATE_IDLE -> {
                                 coordinator.onTelephonyIdle().join()
+                                CallHelperNotificationManager.syncNotification(context)
                             }
                         }
                     }
@@ -117,11 +120,13 @@ class PhoneStateReceiver : BroadcastReceiver() {
         context: Context,
         callActive: Boolean = false,
     ) {
-        if (!hasReadPhoneState(context)) return
         val device = app.container.repository.deviceFlow.firstOrNull()
+        val enrolled = device?.isEnrolled == true
+        CallHelperNotificationManager.setEnrolledState(context, enrolled)
+        if (!hasReadPhoneState(context)) return
         val needsStart = !CallMonitorService.isRunning.value ||
             (callActive && !CallMonitorService.hasMicrophoneForegroundType.value)
-        if (device?.isEnrolled == true && needsStart) {
+        if (enrolled && needsStart) {
             runCatching { startMonitoringServiceIfPermitted(context, callActive = callActive) }
         }
     }

@@ -28,6 +28,7 @@ public class CallRecordingService {
     private final RecordingUploadRepository uploadRepository;
     private final DeviceRepository deviceRepository;
     private final EmployeeRepository employeeRepository;
+    private final UserRepository userRepository;
     private final BlobStorageService blobStorageService;
     private final AuditService auditService;
     private final CcmsProperties properties;
@@ -38,6 +39,7 @@ public class CallRecordingService {
         RecordingUploadRepository uploadRepository,
         DeviceRepository deviceRepository,
         EmployeeRepository employeeRepository,
+        UserRepository userRepository,
         BlobStorageService blobStorageService,
         AuditService auditService,
         CcmsProperties properties
@@ -47,6 +49,7 @@ public class CallRecordingService {
         this.uploadRepository = uploadRepository;
         this.deviceRepository = deviceRepository;
         this.employeeRepository = employeeRepository;
+        this.userRepository = userRepository;
         this.blobStorageService = blobStorageService;
         this.auditService = auditService;
         this.properties = properties;
@@ -57,20 +60,14 @@ public class CallRecordingService {
         if (!authenticatedDeviceUuid.equals(req.deviceUuid())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Device identity mismatch");
         }
-        DeviceEntity device = deviceRepository.findByDeviceUuidAndDeletedAtIsNull(authenticatedDeviceUuid)
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Device not found"));
+        DeviceEmployeePair pair = requireAssignedActiveDevice(authenticatedDeviceUuid);
+        DeviceEntity device = pair.device();
+        EmployeeEntity emp = pair.employee();
 
-        String empNumber = null;
-        String empName = null;
-        if (device.getAssignedEmployeeId() != null) {
-            EmployeeEntity emp = employeeRepository.findByIdAndDeletedAtIsNull(device.getAssignedEmployeeId()).orElse(null);
-            if (emp != null) {
-                empName = emp.getFullName();
-                if (emp.getPhoneExtension() != null && !emp.getPhoneExtension().isBlank()) {
-                    empNumber = emp.getPhoneExtension().trim();
-                }
-            }
-        }
+        String empNumber = (emp.getPhoneExtension() != null && !emp.getPhoneExtension().isBlank())
+            ? emp.getPhoneExtension().trim()
+            : null;
+        String empName = emp.getFullName();
         boolean isOutgoing = "OUTGOING".equalsIgnoreCase(req.direction());
         String remoteNumber = firstNonBlank(
             req.phoneNumber(),
@@ -131,6 +128,8 @@ public class CallRecordingService {
         List<String> scopedEmployeeIds = resolveAllowedEmployeeScope(principal);
         Specification<CallEntity> spec = (root, query, cb) -> {
             List<Predicate> preds = new ArrayList<>();
+            preds.add(cb.isNotNull(root.get("employeeId")));
+            preds.add(root.get("employeeId").in(buildActiveEmployeeSubquery(query, cb)));
             if (scopedEmployeeIds != null) {
                 if (scopedEmployeeIds.isEmpty()) return cb.disjunction();
                 preds.add(root.get("employeeId").in(scopedEmployeeIds));
@@ -180,6 +179,7 @@ public class CallRecordingService {
         if (!authenticatedDeviceUuid.equals(req.deviceUuid())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Device identity mismatch");
         }
+        requireAssignedActiveDevice(authenticatedDeviceUuid);
         CallEntity call = callRepository.findById(req.callUuid())
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Parent call not found"));
         if (!authenticatedDeviceUuid.equals(call.getDeviceUuid())) {
@@ -211,11 +211,7 @@ public class CallRecordingService {
         String recordingUuid,
         ApiDtos.UploadAuthorizeRequest req
     ) {
-        RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
-        if (!authenticatedDeviceUuid.equals(rec.getDeviceUuid())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Recording ownership denied");
-        }
+        RecordingEntity rec = requireOwnedRecording(authenticatedDeviceUuid, recordingUuid);
         if ("VERIFIED".equals(rec.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Recording already verified");
         }
@@ -250,11 +246,7 @@ public class CallRecordingService {
         String recordingUuid,
         ApiDtos.CompleteUploadRequest req
     ) {
-        RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
-        if (!authenticatedDeviceUuid.equals(rec.getDeviceUuid())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Recording ownership denied");
-        }
+        RecordingEntity rec = requireOwnedRecording(authenticatedDeviceUuid, recordingUuid);
         String blobPath = req.blobPath() != null ? req.blobPath() : rec.getBlobPath();
         if (blobPath == null || blobPath.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Blob path missing");
@@ -362,12 +354,51 @@ public class CallRecordingService {
     }
 
     private RecordingEntity requireOwnedRecording(String authenticatedDeviceUuid, String recordingUuid) {
+        requireAssignedActiveDevice(authenticatedDeviceUuid);
         RecordingEntity rec = recordingRepository.findByRecordingUuidAndDeletedAtIsNull(recordingUuid)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Recording not found"));
         if (!authenticatedDeviceUuid.equals(rec.getDeviceUuid())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Recording ownership denied");
         }
         return rec;
+    }
+
+    private record DeviceEmployeePair(DeviceEntity device, EmployeeEntity employee) {}
+
+    private DeviceEmployeePair requireAssignedActiveDevice(String authenticatedDeviceUuid) {
+        DeviceEntity device = deviceRepository.findByDeviceUuidAndDeletedAtIsNull(authenticatedDeviceUuid)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Device not found"));
+        if (!"ACTIVE".equalsIgnoreCase(device.getDeviceStatus())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Device is not active; recordings are disabled");
+        }
+        String empId = device.getAssignedEmployeeId();
+        if (empId == null || empId.isBlank()) {
+            throw new ResponseStatusException(
+                HttpStatus.FORBIDDEN,
+                "Device is unassigned; only assigned and active users can save call recordings"
+            );
+        }
+        EmployeeEntity emp = employeeRepository.findByIdAndDeletedAtIsNull(empId)
+            .orElseThrow(() -> new ResponseStatusException(
+                HttpStatus.FORBIDDEN,
+                "Assigned employee is deleted or missing; recordings are disabled"
+            ));
+        if (!"ACTIVE".equalsIgnoreCase(emp.getStatus())) {
+            throw new ResponseStatusException(
+                HttpStatus.FORBIDDEN,
+                "Assigned employee is inactive; only active users can save call recordings"
+            );
+        }
+        if (emp.getUserId() != null && !emp.getUserId().isBlank()) {
+            UserEntity user = userRepository.findById(emp.getUserId()).orElse(null);
+            if (user == null || user.getDeletedAt() != null || !user.isActive()) {
+                throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Assigned user account is inactive or deleted; only active users can save call recordings"
+                );
+            }
+        }
+        return new DeviceEmployeePair(device, emp);
     }
 
     private ApiDtos.CompleteUploadResponse finalizeStoredUpload(
@@ -465,49 +496,41 @@ public class CallRecordingService {
                 preds.add(cb.equal(root.get("status"), status.trim().toUpperCase()));
             }
 
-            boolean needsCallSubquery =
-                scopedEmployeeIds != null ||
-                (targetEmployeeId != null && !targetEmployeeId.isBlank()) ||
-                (direction != null && !direction.isBlank()) ||
-                (phoneNumber != null && !phoneNumber.isBlank()) ||
-                fromUtc != null ||
-                toUtc != null;
-
-            if (needsCallSubquery) {
-                if (scopedEmployeeIds != null && scopedEmployeeIds.isEmpty()) {
-                    return cb.disjunction();
-                }
-                var subquery = query.subquery(String.class);
-                var callRoot = subquery.from(CallEntity.class);
-                List<Predicate> callPreds = new ArrayList<>();
-                if (scopedEmployeeIds != null) {
-                    callPreds.add(callRoot.get("employeeId").in(scopedEmployeeIds));
-                }
-                if (targetEmployeeId != null && !targetEmployeeId.isBlank()) {
-                    callPreds.add(cb.equal(callRoot.get("employeeId"), targetEmployeeId.trim()));
-                }
-                if (direction != null && !direction.isBlank()) {
-                    callPreds.add(cb.equal(callRoot.get("direction"), direction.trim().toUpperCase()));
-                }
-                if (phoneNumber != null && !phoneNumber.isBlank()) {
-                    String pattern = "%" + phoneNumber.trim().toLowerCase() + "%";
-                    callPreds.add(cb.or(
-                        cb.like(cb.lower(callRoot.get("phoneNumber")), pattern),
-                        cb.like(cb.lower(callRoot.get("callerNumber")), pattern),
-                        cb.like(cb.lower(callRoot.get("receiverNumber")), pattern),
-                        cb.like(cb.lower(callRoot.get("callerName")), pattern),
-                        cb.like(cb.lower(callRoot.get("receiverName")), pattern)
-                    ));
-                }
-                if (fromUtc != null) {
-                    callPreds.add(cb.greaterThanOrEqualTo(callRoot.get("callStartUtc"), fromUtc));
-                }
-                if (toUtc != null) {
-                    callPreds.add(cb.lessThanOrEqualTo(callRoot.get("callStartUtc"), toUtc));
-                }
-                subquery.select(callRoot.get("callUuid")).where(cb.and(callPreds.toArray(new Predicate[0])));
-                preds.add(root.get("callUuid").in(subquery));
+            if (scopedEmployeeIds != null && scopedEmployeeIds.isEmpty()) {
+                return cb.disjunction();
             }
+            var subquery = query.subquery(String.class);
+            var callRoot = subquery.from(CallEntity.class);
+            List<Predicate> callPreds = new ArrayList<>();
+            callPreds.add(cb.isNotNull(callRoot.get("employeeId")));
+            callPreds.add(callRoot.get("employeeId").in(buildActiveEmployeeSubquery(query, cb)));
+            if (scopedEmployeeIds != null) {
+                callPreds.add(callRoot.get("employeeId").in(scopedEmployeeIds));
+            }
+            if (targetEmployeeId != null && !targetEmployeeId.isBlank()) {
+                callPreds.add(cb.equal(callRoot.get("employeeId"), targetEmployeeId.trim()));
+            }
+            if (direction != null && !direction.isBlank()) {
+                callPreds.add(cb.equal(callRoot.get("direction"), direction.trim().toUpperCase()));
+            }
+            if (phoneNumber != null && !phoneNumber.isBlank()) {
+                String pattern = "%" + phoneNumber.trim().toLowerCase() + "%";
+                callPreds.add(cb.or(
+                    cb.like(cb.lower(callRoot.get("phoneNumber")), pattern),
+                    cb.like(cb.lower(callRoot.get("callerNumber")), pattern),
+                    cb.like(cb.lower(callRoot.get("receiverNumber")), pattern),
+                    cb.like(cb.lower(callRoot.get("callerName")), pattern),
+                    cb.like(cb.lower(callRoot.get("receiverName")), pattern)
+                ));
+            }
+            if (fromUtc != null) {
+                callPreds.add(cb.greaterThanOrEqualTo(callRoot.get("callStartUtc"), fromUtc));
+            }
+            if (toUtc != null) {
+                callPreds.add(cb.lessThanOrEqualTo(callRoot.get("callStartUtc"), toUtc));
+            }
+            subquery.select(callRoot.get("callUuid")).where(cb.and(callPreds.toArray(new Predicate[0])));
+            preds.add(root.get("callUuid").in(subquery));
             return cb.and(preds.toArray(new Predicate[0]));
         };
 
@@ -695,6 +718,63 @@ public class CallRecordingService {
         }
 
         return new ApiDtos.BulkDeleteRecordingsResponse(deletedCount, skippedLegalHold, failedIds);
+    }
+
+    public ApiDtos.BulkDeleteRecordingsResponse deleteAllRecordings(CcmsPrincipal principal) {
+        List<RecordingEntity> allActive = recordingRepository.findByDeletedAtIsNull();
+        int deletedCount = 0;
+        List<String> skippedLegalHold = new ArrayList<>();
+        List<String> failedIds = new ArrayList<>();
+        Instant now = Instant.now();
+
+        for (RecordingEntity rec : allActive) {
+            if (rec.isLegalHold()) {
+                skippedLegalHold.add(rec.getRecordingUuid());
+                continue;
+            }
+            try {
+                blobStorageService.deleteBlob(rec.getBlobPath());
+                rec.setDeletedAt(now);
+                recordingRepository.save(rec);
+                deletedCount++;
+            } catch (Exception ex) {
+                failedIds.add(rec.getRecordingUuid());
+            }
+        }
+
+        auditService.log(
+            "USER",
+            principal.id(),
+            "RECORDINGS_DELETED_ALL",
+            "RECORDING",
+            null,
+            "{\"deleted_count\":" + deletedCount + ",\"skipped_legal_hold\":" + skippedLegalHold.size() + "}"
+        );
+        return new ApiDtos.BulkDeleteRecordingsResponse(deletedCount, skippedLegalHold, failedIds);
+    }
+
+    private jakarta.persistence.criteria.Subquery<String> buildActiveEmployeeSubquery(
+        jakarta.persistence.criteria.AbstractQuery<?> query,
+        jakarta.persistence.criteria.CriteriaBuilder cb
+    ) {
+        var empSub = query.subquery(String.class);
+        var empRoot = empSub.from(EmployeeEntity.class);
+        var userSub = empSub.subquery(String.class);
+        var userRoot = userSub.from(UserEntity.class);
+        userSub.select(userRoot.get("id")).where(
+            cb.equal(userRoot.get("id"), empRoot.get("userId")),
+            cb.isNull(userRoot.get("deletedAt")),
+            cb.isTrue(userRoot.get("active"))
+        );
+        empSub.select(empRoot.get("id")).where(
+            cb.isNull(empRoot.get("deletedAt")),
+            cb.equal(cb.upper(empRoot.get("status")), "ACTIVE"),
+            cb.or(
+                cb.isNull(empRoot.get("userId")),
+                cb.exists(userSub)
+            )
+        );
+        return empSub;
     }
 
     private List<String> resolveAllowedEmployeeScope(CcmsPrincipal principal) {

@@ -214,11 +214,19 @@ class CallEventCoordinator(
             return
         }
 
-        if (config != null && !config.deviceActive) {
+        if (!device.isEnrolled ||
+            device.assignedEmployeeId.isNullOrBlank() ||
+            !device.deviceStatus.equals("ACTIVE", ignoreCase = true) ||
+            (config != null && !config.deviceActive)
+        ) {
             lastBlockedStart = RecordingStartResult.Blocked(
                 capabilityState = RecordingCapabilityState.UNSUPPORTED,
                 recordingStatus = RecordingStatus.NOT_AVAILABLE,
-                reason = "Device is marked inactive by enterprise remote policy.",
+                reason = if (device.assignedEmployeeId.isNullOrBlank()) {
+                    "Device is unassigned; only assigned and active users can record calls."
+                } else {
+                    "Device or assigned user account is inactive by enterprise policy."
+                },
             )
             return
         }

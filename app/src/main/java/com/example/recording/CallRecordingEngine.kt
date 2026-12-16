@@ -452,9 +452,14 @@ class CallRecordingEngine(
                     val untriedNow = synchronized(stateLock) {
                         session.triedCandidateIndices.size < session.candidates.size
                     }
+                    val silenceTimeoutMs = if (currentSource == MediaRecorder.AudioSource.VOICE_CALL) {
+                        16_000L
+                    } else {
+                        8_000L
+                    }
                     val shouldFailover = untriedNow && (
                         (session.currentlySilenced.get() && sourceElapsedMs >= 900L) ||
-                            sourceElapsedMs >= 6_000L
+                            sourceElapsedMs >= silenceTimeoutMs
                         )
                     if (shouldFailover) {
                         attemptMidCallFailover(session, stagingDir)

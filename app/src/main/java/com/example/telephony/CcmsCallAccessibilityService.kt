@@ -23,6 +23,7 @@ class CcmsCallAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         _isConnected.value = true
+        CallHelperNotificationManager.syncNotification(this, helperActiveOverride = true)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -35,11 +36,13 @@ class CcmsCallAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         _isConnected.value = false
+        CallHelperNotificationManager.syncNotification(this, helperActiveOverride = false)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         _isConnected.value = false
+        CallHelperNotificationManager.syncNotification(this)
         super.onDestroy()
     }
 
