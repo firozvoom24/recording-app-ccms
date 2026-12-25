@@ -177,7 +177,7 @@ fun OptionalAudioBatteryDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Android ${compatibility.androidVersion} blocks minimized apps from recording calls unless these 3 items are enabled:",
+                    text = "These settings help CCMS run during calls on Android ${compatibility.androidVersion}. They do not guarantee call audio capture:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -292,7 +292,7 @@ fun OptionalAudioBatteryDialog(
                 }
 
                 Text(
-                    text = "Also turn OFF built-in Phone Call Recording or 'Hey Google' Voice Match if calls still record silently.",
+                    text = "If a call still records silently, check the failure details in the admin panel. Android may block third-party call audio even when all settings above are ready.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

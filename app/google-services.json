@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "525354167998",
+    "project_id": "recording-app-1c62b",
+    "storage_bucket": "recording-app-1c62b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:525354167998:android:49cde355ae5b339578f8ef",
+        "android_client_info": {
+          "package_name": "com.aistudio.ccmsagent.kxmpzq"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCtgIknsBP_rFjuy-G-JqK4xhKgvIX6ip4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

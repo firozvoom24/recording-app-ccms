@@ -14,7 +14,7 @@ CCMS_CORS_ALLOWED_ORIGINS=https://admin.company.com
 cd admin-panel
 CCMS_API_URL=https://ccms-api.company.com docker compose up -d --build
 ```
-The container serves the built SPA on port `3000` (mapped to container port `80`) and injects `CCMS_API_URL` at runtime into `/config.js` without needing a rebuild when changing backend URLs.
+The container serves the built SPA on host loopback port `3000` (mapped to container port `80`). Publish it through an HTTPS reverse proxy. It injects `CCMS_API_URL` at runtime into `/config.js` without needing a rebuild when changing backend URLs.
 
 ## 3. Option B — Deploy Static Build to Any Web Host (Nginx, Cloudflare Pages, Vercel, Netlify, S3)
 1. Configure `.env`:

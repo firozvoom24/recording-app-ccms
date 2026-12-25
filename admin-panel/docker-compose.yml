@@ -8,4 +8,4 @@ services:
     environment:
       CCMS_API_URL: ${CCMS_API_URL:-https://ccms-api.company.com}
     ports:
-      - "3000:80"
+      - "127.0.0.1:3000:80"

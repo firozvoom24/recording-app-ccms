@@ -37,6 +37,9 @@ interface Props {
 function getFailureRemediationHint(reason: string | null): string | null {
   if (!reason) return null;
   const lower = reason.toLowerCase();
+  if (lower.includes('android reported') && lower.includes('silenced')) {
+    return 'The phone reported that Android silenced the recording input. Check the device audio policy; enabled helper and battery settings do not guarantee call audio access.';
+  }
   if (
     lower.includes('silenced') ||
     lower.includes('muted background') ||
@@ -45,7 +48,7 @@ function getFailureRemediationHint(reason: string | null): string | null {
     lower.includes('concurrent capture') ||
     lower.includes('background mic')
   ) {
-    return 'Fix on phone: Open CCMS Agent -> Settings -> Enable Display Over Apps, Unrestricted Battery & Call Audio Helper, and turn off built-in Phone Call Recording / Hey Google.';
+    return 'Check the CCMS Agent recording settings and system microphone access, then make a test call. If the input remains silent, this phone may restrict third-party call recording.';
   }
   return null;
 }
@@ -868,7 +871,7 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
           {audioError && <div className="alert alert-error">{audioError}</div>}
           {audioSilenceWarning && (
             <div className="alert" style={{ borderColor: 'var(--warning)', background: 'rgba(245, 158, 11, 0.12)' }}>
-              <strong>Digital silence detected (no voice in file):</strong> The phone captured 0 audio from the call. On that phone, open <strong>CCMS Agent → Settings</strong>, turn on <strong>Call Audio Helper</strong> &amp; <strong>Battery No Restrictions</strong>, and turn off any built-in Phone app Call Recording.
+              <strong>Digital silence detected:</strong> This file contains no audible call audio. Check the phone's microphone access and CCMS Agent recording settings, then make a test call. Android may restrict capture on this device even when those settings are ready.
             </div>
           )}
           {!audioSilenceWarning && !activeRec.audio_source_used.includes('VOICE_CALL') && (
@@ -876,12 +879,12 @@ export const RecordingsView: React.FC<Props> = ({ isAdmin, isManagerOnly }) => {
               <strong>
                 {activeRec.capability_state === 'MIC_FALLBACK'
                   ? `Microphone Fallback Mode (${activeRec.audio_source_used}):`
-                  : `OS Blocked Line Capture (${activeRec.audio_source_used}):`}
+                  : `Microphone Capture (${activeRec.audio_source_used}):`}
               </strong>{' '}
               {activeRec.capability_state === 'MIC_FALLBACK'
                 ? 'Call Audio Helper was OFF during this call, and standard Android restricts non-system apps to microphone-side audio (caller loud, receiver quiet earpiece bleed). '
-                : 'Android blocked direct VOICE_CALL line capture on this device, so audio was captured from the microphone (receiver voice is faint earpiece bleed unless speakerphone is used). '}
-              <strong>Two-Way Strong</strong> Voice Boost &amp; <strong>Clean WAV</strong> automatically lift the quiet receiver voice toward caller loudness.
+                : 'This recording used a microphone source. It does not prove that the remote side of the call was captured. '}
+              Voice Boost and Clean WAV can improve audible audio, but cannot restore a voice that was not captured.
             </div>
           )}
           {audioUrl && (
