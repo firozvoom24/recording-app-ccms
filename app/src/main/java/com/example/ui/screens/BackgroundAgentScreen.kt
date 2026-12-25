@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.content.SharedPreferences
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -28,9 +29,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +47,7 @@ import com.example.data.local.entity.DeviceEntity
 import com.example.data.repository.DashboardMetrics
 import com.example.recording.DeviceCompatibilityInspector
 import com.example.recording.DeviceCompatibilityReport
+import com.example.recording.RecordingV2Preferences
 import com.example.ui.ActionFeedback
 import com.example.ui.components.FeedbackBanner
 import com.example.ui.components.KeyValueRow
@@ -74,6 +78,25 @@ fun BackgroundAgentScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val v2Prefs = remember(context) { RecordingV2Preferences.store(context) }
+    var v2Enabled by remember(v2Prefs) {
+        mutableStateOf(v2Prefs.getBoolean(RecordingV2Preferences.ENABLED, false))
+    }
+    var v2Result by remember(v2Prefs) {
+        mutableStateOf(v2Prefs.getString(RecordingV2Preferences.LAST_RESULT, null))
+    }
+    DisposableEffect(v2Prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            if (key == RecordingV2Preferences.ENABLED) {
+                v2Enabled = prefs.getBoolean(RecordingV2Preferences.ENABLED, false)
+            }
+            if (key == RecordingV2Preferences.LAST_RESULT) {
+                v2Result = prefs.getString(RecordingV2Preferences.LAST_RESULT, null)
+            }
+        }
+        v2Prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { v2Prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) {
@@ -182,6 +205,40 @@ fun BackgroundAgentScreen(
                         if (metrics.pendingUploads == 0) "All synced" else "${metrics.pendingUploads} waiting",
                     )
                     KeyValueRow("Last Sync", formatUtcTimestamp(device?.lastSyncUtc), monospace = true)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("V2 audio enhancement (pilot)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                if (v2Enabled) "V2 for next call; original fallback on failure."
+                                else "V1 original recording (default).",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = v2Enabled,
+                            enabled = device?.consentAccepted == true && deviceActive,
+                            onCheckedChange = { enabled ->
+                                v2Enabled = enabled
+                                v2Prefs.edit().putBoolean(RecordingV2Preferences.ENABLED, enabled).apply()
+                            },
+                            modifier = Modifier.testTag("recording_v2_switch"),
+                        )
+                    }
+                    if (v2Enabled) {
+                        Text(
+                            "Last V2 attempt: " + (v2Result ?: "Not tested yet"),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "Only improves audio already captured. Both participants must consent; missing remote speech cannot be recreated.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
 
                     if (device?.isEnrolled == true && (device.assignedEmployeeId.isNullOrBlank() || !device.deviceStatus.equals("ACTIVE", ignoreCase = true) || !deviceActive)) {
                         Surface(

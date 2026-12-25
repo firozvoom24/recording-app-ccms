@@ -49,6 +49,7 @@ data class ActiveRecordingSession(
     val peakAmplitude: AtomicInteger = AtomicInteger(0),
     val silencedBySystem: AtomicBoolean = AtomicBoolean(false),
     @Volatile var currentlySilenced: AtomicBoolean = AtomicBoolean(false),
+    val useV2Enhancement: Boolean = false,
 )
 
 sealed interface RecordingStopResult {
@@ -401,7 +402,9 @@ class CallRecordingEngine(
             peakAmplitude = AtomicInteger(initialPeak),
             silencedBySystem = everSilenced,
             currentlySilenced = currentlySilenced,
+            useV2Enhancement = RecordingV2Preferences.enabled(context),
         )
+        if (session.useV2Enhancement) RecordingV2Preferences.result(context, "Waiting for call completion")
         val job = monitorScope.launch {
             while (isActive) {
                 delay(550L)
@@ -619,6 +622,7 @@ class CallRecordingEngine(
 
             // Detect Android 10-16 digital silence (all 0x0000 PCM samples / peak amplitude 0)
             if (actualDurationMs >= 2_500L && finalPeak == 0) {
+                if (session.useV2Enhancement) RecordingV2Preferences.result(context, "V2 unavailable: no captured audio")
                 file.delete()
                 val report = inspector.inspect()
                 return RecordingStopResult.Failed(
@@ -635,11 +639,41 @@ class CallRecordingEngine(
                 )
             }
 
-            val stored = encryptedAudioStorage.encryptAndStoreFile(
-                recordingUuid = session.recordingUuid,
-                plaintextAudioFile = file,
-                timestampUtcMs = session.startedAtUtc,
-            )
+            val enhanced = if (session.useV2Enhancement) {
+                V2AudioEnhancer.enhance(file, actualDurationMs)
+            } else null
+            val stored = try {
+                if (enhanced != null) {
+                    try {
+                        val value = encryptedAudioStorage.encryptAndStoreFile(
+                            recordingUuid = session.recordingUuid,
+                            plaintextAudioFile = enhanced,
+                            timestampUtcMs = session.startedAtUtc,
+                        )
+                        file.delete()
+                        RecordingV2Preferences.result(context, "V2 applied (both voices not verified)")
+                        value
+                    } catch (_: Exception) {
+                        RecordingV2Preferences.result(context, "V2 storage failed; using V1 original")
+                        encryptedAudioStorage.encryptAndStoreFile(
+                            recordingUuid = session.recordingUuid,
+                            plaintextAudioFile = file,
+                            timestampUtcMs = session.startedAtUtc,
+                        )
+                    }
+                } else {
+                    if (session.useV2Enhancement) {
+                        RecordingV2Preferences.result(context, "V2 skipped or conversion failed; using V1 original")
+                    }
+                    encryptedAudioStorage.encryptAndStoreFile(
+                        recordingUuid = session.recordingUuid,
+                        plaintextAudioFile = file,
+                        timestampUtcMs = session.startedAtUtc,
+                    )
+                }
+            } finally {
+                enhanced?.delete()
+            }
 
             RecordingStopResult.Completed(
                 recordingUuid = session.recordingUuid,
@@ -651,6 +685,7 @@ class CallRecordingEngine(
             )
         } catch (ex: Exception) {
             runCatching { recorder.release() }
+            if (session.useV2Enhancement) RecordingV2Preferences.result(context, "Recording finalization failed")
             session.tempPlaintextFile.delete()
             RecordingStopResult.Failed(
                 recordingUuid = session.recordingUuid,
