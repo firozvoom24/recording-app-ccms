@@ -155,7 +155,7 @@ fun BackgroundAgentScreen(
                             )
                             Column {
                                 Text(
-                                    text = if (coreGranted) "Call Recorder Ready" else "Permissions Needed",
+                                    text = if (coreGranted) "Call Monitoring Ready" else "Permissions Needed",
                                     style = MaterialTheme.typography.titleLarge,
                                 )
                                 Text(
@@ -274,7 +274,7 @@ fun BackgroundAgentScreen(
                                     !latestRecordingFailure.isNullOrBlank() ->
                                         "Last call audio issue: $latestRecordingFailure"
                                     !compatibility.isAccessibilityHelperEnabled ->
-                                        "Enable Call Audio Helper in Settings so Android ${compatibility.androidVersion} does not mute minimized calls."
+                                        "Enable Call Audio Helper in Settings to allow microphone capture during calls where Android permits it."
                                     !compatibility.isOverlayPermissionGranted ->
                                         "Allow Display Over Apps so Android ${compatibility.androidVersion} lets the mic work when minimized."
                                     else ->

@@ -144,7 +144,7 @@ class DeviceCompatibilityInspector(
             return when {
                 isAccessibilityEnabled -> Triple(
                     RecordingCapabilityState.ACCESSIBILITY_ASSISTED,
-                    "CCMS Call Audio Accessibility Helper is active on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}). Using multi-source call capture with live silence failover.",
+                    "CCMS Call Audio Helper is active on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}). Microphone sources can be tested, but two-way call audio requires privileged system access.",
                     null,
                 )
                 isOverlayGranted -> Triple(
@@ -154,8 +154,8 @@ class DeviceCompatibilityInspector(
                 )
                 else -> Triple(
                     RecordingCapabilityState.MIC_FALLBACK,
-                    "Enable Display Over Other Apps (or CCMS Call Audio Helper) in Settings so Android ${Build.VERSION.RELEASE} allows background call audio when minimized.",
-                    "Allow Display Over Other Apps or Call Audio Helper in Settings.",
+                    "Display Over Other Apps and Call Audio Helper are off. Enable them to improve background microphone access; call audio capture remains device-dependent.",
+                    "Allow Display Over Other Apps and enable Call Audio Helper, then test on this device.",
                 )
             }
         }

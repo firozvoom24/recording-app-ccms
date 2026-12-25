@@ -17,7 +17,7 @@ openssl rand -hex 32
 Edit `.env` and fill in:
 - `DB_USERNAME`, `DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`
 - `JWT_SECRET` (at least 32 characters)
-- `CCMS_LOCAL_STORAGE_DIR` (e.g., `/var/lib/ccms/recordings`)
+- `CCMS_LOCAL_STORAGE_DIR=/app/ccms-recordings-storage` for Docker Compose, matching the persistent `ccms_recordings_data` volume. Use a host path such as `/var/lib/ccms/recordings` only for direct JAR deployment.
 - `CCMS_BOOTSTRAP_ADMIN_EMAIL` and `CCMS_BOOTSTRAP_ADMIN_PASSWORD` (used only once on initial empty-database startup to create the `SUPER_ADMIN` user)
 
 > **Never commit `.env` to git.**

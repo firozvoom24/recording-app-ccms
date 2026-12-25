@@ -289,12 +289,10 @@ class CallRecordingEngine(
             RecordingCapabilityState.MIC_FALLBACK
         }
 
-        // On MIC_FALLBACK (without Accessibility), try MIC before VOICE_RECOGNITION so
-        // Google Assistant / Voice Match is less likely to silence the initial stream;
-        // live mid-call silence failover still switches across all sources automatically.
+        // VOICE_CALL requires CAPTURE_AUDIO_OUTPUT. Accessibility does not grant that
+        // permission, so only probe microphone sources on ordinary installations.
         val list = if (report.isAccessibilityHelperEnabled) {
             mutableListOf(
-                SourceCandidate(MediaRecorder.AudioSource.VOICE_CALL, "${prefix}_VOICE_CALL", capState),
                 SourceCandidate(MediaRecorder.AudioSource.VOICE_RECOGNITION, "${prefix}_VOICE_RECOGNITION", capState),
                 SourceCandidate(MediaRecorder.AudioSource.MIC, "${prefix}_MIC", capState),
                 SourceCandidate(MediaRecorder.AudioSource.CAMCORDER, "${prefix}_CAMCORDER", capState),
@@ -302,7 +300,6 @@ class CallRecordingEngine(
             )
         } else {
             mutableListOf(
-                SourceCandidate(MediaRecorder.AudioSource.VOICE_CALL, "${prefix}_VOICE_CALL", capState),
                 SourceCandidate(MediaRecorder.AudioSource.MIC, "${prefix}_MIC", capState),
                 SourceCandidate(MediaRecorder.AudioSource.VOICE_RECOGNITION, "${prefix}_VOICE_RECOGNITION", capState),
                 SourceCandidate(MediaRecorder.AudioSource.CAMCORDER, "${prefix}_CAMCORDER", capState),
@@ -708,17 +705,17 @@ class CallRecordingEngine(
         val overlayOn = report.isOverlayPermissionGranted
         return when {
             !fgsMicActive && !micFgsError.isNullOrBlank() ->
-                "Android blocked background microphone service ($micFgsError). Open CCMS Agent -> Settings and enable Display Over Apps, Battery No Restrictions & Call Audio Helper."
+                "Microphone foreground service failed ($micFgsError). Check microphone permission and CCMS Agent background settings."
             !fgsMicActive ->
-                "Background mic service did not elevate in time for $audioSourceLabel. Open CCMS Agent -> Settings and enable Display Over Apps, Battery No Restrictions & Call Audio Helper."
+                "Microphone foreground service was not active when $audioSourceLabel started. Check CCMS Agent background settings."
             !helperOn ->
-                "Android muted background $audioSourceLabel during the call (peak amplitude 0) because CCMS Call Audio Helper (Accessibility) is OFF. Open CCMS Agent -> Settings -> enable Call Audio Helper."
+                "$audioSourceLabel captured no audio during the call (peak amplitude 0). Call Audio Helper is off; enable it and retry, but two-way call audio is not guaranteed."
             !overlayOn ->
-                "Android silenced $audioSourceLabel during the call (peak amplitude 0). Open CCMS Agent -> Settings -> allow Display Over Apps & Battery No Restrictions."
+                "$audioSourceLabel captured no audio during the call (peak amplitude 0). Display Over Apps is off; enable it and retry."
             explicitConcurrentSilencing ->
-                "Android silenced audio source $audioSourceLabel during the call (peak amplitude 0). Turn off Phone app's built-in Call Recording or Google Voice Match if active."
+                "Android reported $audioSourceLabel as silenced during the call (peak amplitude 0). Setup permissions are present; this device's audio policy may block third-party call capture."
             else ->
-                "Audio source $audioSourceLabel captured zero voice (peak amplitude 0). Turn off built-in Phone Call Recording / Hey Google and verify Call Audio Helper & Battery No Restrictions."
+                "$audioSourceLabel captured no audio during the call (peak amplitude 0). The cause is unknown; check system microphone access and test a call with speakerphone."
         }
     }
 
